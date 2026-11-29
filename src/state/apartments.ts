@@ -27,10 +27,13 @@ import {
 import { CEILING_STYLES, WALL_FINISHES } from '../scene/designCatalog';
 import { FLOOR_FINISHES } from '../scene/dimensions';
 import { isPlacedObjectId, ObjectEditsMap, ObjectEditState } from '../scene/editableObjects';
+import { migrateLegacyStorageKey } from './storage';
 
 const COLLECTION_NAME = 'customApartments';
-const LOCAL_APARTMENTS_KEY = 'brest_lenina36_custom_apartments_v1';
-const ACTIVE_APARTMENT_KEY = 'brest_lenina36_active_apartment_v1';
+const LOCAL_APARTMENTS_KEY = 'interior_3d_custom_plans_v1';
+const ACTIVE_APARTMENT_KEY = 'interior_3d_active_plan_v1';
+const LEGACY_LOCAL_APARTMENTS_SUFFIX = '_custom_apartments_v1';
+const LEGACY_ACTIVE_APARTMENT_SUFFIX = '_active_apartment_v1';
 
 const APT_ID_REGEX = /^apt_[a-zA-Z0-9]{6,24}$/;
 const APT_ID_ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789';
@@ -81,7 +84,8 @@ export function generateApartmentId(): string {
 
 export function loadActiveApartmentId(): string {
   try {
-    const raw = window.localStorage.getItem(ACTIVE_APARTMENT_KEY);
+    const migrated = migrateLegacyStorageKey(ACTIVE_APARTMENT_KEY, LEGACY_ACTIVE_APARTMENT_SUFFIX);
+    const raw = migrated ?? window.localStorage.getItem(ACTIVE_APARTMENT_KEY);
     if (raw && (raw === DEMO_APARTMENT_ID || APT_ID_REGEX.test(raw))) {
       return raw;
     }
@@ -382,14 +386,31 @@ export function stripLeakedDemoEdits(
 
 function readLocalApartments(): CustomApartmentProject[] {
   try {
-    const raw = window.localStorage.getItem(LOCAL_APARTMENTS_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed
-      .map(sanitizeCustomApartment)
-      .filter((x): x is CustomApartmentProject => x !== null)
-      .sort((a, b) => b.updatedAt - a.updatedAt);
+    const existingRaw = window.localStorage.getItem(LOCAL_APARTMENTS_KEY);
+    const migratedRaw = migrateLegacyStorageKey(
+      LOCAL_APARTMENTS_KEY,
+      LEGACY_LOCAL_APARTMENTS_SUFFIX
+    );
+    const parseList = (raw: string | null): CustomApartmentProject[] => {
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return [];
+      return parsed
+        .map(sanitizeCustomApartment)
+        .filter((x): x is CustomApartmentProject => x !== null);
+    };
+    const byId = new Map<string, CustomApartmentProject>();
+    for (const item of [...parseList(migratedRaw), ...parseList(existingRaw)]) {
+      const prev = byId.get(item.id);
+      if (!prev || item.updatedAt >= prev.updatedAt) {
+        byId.set(item.id, item);
+      }
+    }
+    const merged = Array.from(byId.values()).sort((a, b) => b.updatedAt - a.updatedAt);
+    if (migratedRaw && merged.length > 0) {
+      writeLocalApartments(merged);
+    }
+    return merged;
   } catch {
     return [];
   }

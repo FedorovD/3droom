@@ -360,7 +360,7 @@ export function ControlDock({
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1.5">
                 <span className="truncate text-[11px] font-semibold tracking-tight text-[#f0efec] sm:text-xs">
-                  {activeApartment ? activeApartment.name : 'Брест · 55.2 м²'}
+                  {activeApartment ? activeApartment.name : 'Демо-план · 55.2 м²'}
                 </span>
                 {!activeApartment && (
                   <span className="shrink-0 border border-[#7a9181]/50 bg-[#1e2922] px-1 py-0.5 text-[8.5px] font-semibold tracking-wider text-[#a9cbb3] uppercase">
@@ -433,7 +433,7 @@ export function ControlDock({
             >
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5 text-xs font-semibold">
-                  <span>Брест · 55.2 м²</span>
+                  <span>Демо-план · 55.2 м²</span>
                   <span className="border border-[#7a9181]/50 bg-[#1e2922] px-1 text-[8.5px] text-[#a9cbb3] uppercase">
                     Демо
                   </span>

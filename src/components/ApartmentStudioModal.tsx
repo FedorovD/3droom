@@ -948,7 +948,7 @@ export function ApartmentStudioModal({
                 </div>
 
                 <div className="mt-auto border-t border-white/8 pt-3 text-[11px] leading-relaxed text-[#929088]">
-                  Демо-план «Брест · 55.2 м²» всегда остаётся доступным в верхнем меню для сравнения и демонстрации.
+                  Демо-план «55.2 м²» всегда остаётся доступным в верхнем меню для сравнения и демонстрации.
                 </div>
               </section>
             </div>

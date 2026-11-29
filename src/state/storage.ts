@@ -25,8 +25,42 @@ import {
   sanitizeAvatarHeightCm,
 } from '../scene/vrAvatar';
 
-const APP_STATE_KEY = 'brest_lenina36_3d_state_v1';
-const CAMERA_STATE_KEY = 'brest_lenina36_3d_camera_v1';
+const APP_STATE_KEY = 'interior_3d_state_v1';
+const CAMERA_STATE_KEY = 'interior_3d_camera_v1';
+const LEGACY_APP_STATE_SUFFIX = '_3d_state_v1';
+const LEGACY_CAMERA_STATE_SUFFIX = '_3d_camera_v1';
+
+/**
+ * One-time migration for renamed localStorage keys (matches by suffix without hardcoding old prefixes).
+ * Restores previously saved user data into `targetKey` and removes the legacy key afterwards.
+ */
+export function migrateLegacyStorageKey(
+  targetKey: string,
+  legacySuffix: string
+): string | null {
+  try {
+    const ls = window.localStorage;
+    const legacyKeys: string[] = [];
+    for (let i = 0; i < ls.length; i++) {
+      const key = ls.key(i);
+      if (key && key !== targetKey && key.endsWith(legacySuffix)) {
+        legacyKeys.push(key);
+      }
+    }
+    let migratedValue: string | null = null;
+    for (const oldKey of legacyKeys) {
+      const val = ls.getItem(oldKey);
+      if (val && migratedValue === null) {
+        ls.setItem(targetKey, val);
+        migratedValue = val;
+      }
+      ls.removeItem(oldKey);
+    }
+    return migratedValue;
+  } catch {
+    return null;
+  }
+}
 
 export type DesignTab = 'finishes' | 'furniture';
 export type WallZoneTab = 'main' | 'bedroom';
@@ -238,7 +272,8 @@ export function sanitizeAppState(
 
 export function loadPersistedAppState(): PersistedAppState {
   try {
-    const raw = window.localStorage.getItem(APP_STATE_KEY);
+    const migrated = migrateLegacyStorageKey(APP_STATE_KEY, LEGACY_APP_STATE_SUFFIX);
+    const raw = migrated ?? window.localStorage.getItem(APP_STATE_KEY);
     if (!raw) return DEFAULT_APP_STATE;
     const parsed = JSON.parse(raw) as Record<string, unknown> | null;
     return sanitizeAppState(parsed, DEFAULT_APP_STATE);
@@ -314,7 +349,8 @@ export function sanitizeCameraState(
 
 export function loadPersistedCameraState(): PersistedCameraState {
   try {
-    const raw = window.localStorage.getItem(CAMERA_STATE_KEY);
+    const migrated = migrateLegacyStorageKey(CAMERA_STATE_KEY, LEGACY_CAMERA_STATE_SUFFIX);
+    const raw = migrated ?? window.localStorage.getItem(CAMERA_STATE_KEY);
     if (!raw) return {};
     const parsed = JSON.parse(raw) as Record<string, unknown> | null;
     return sanitizeCameraState(parsed);

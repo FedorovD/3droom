@@ -238,6 +238,15 @@ export interface CustomPartSpec {
 
 export type GlbYawFixDeg = 0 | 90 | 180 | -90;
 
+export type GlbColorMode = 'solid' | 'tint' | 'finish';
+
+export interface GlbStyleOverride {
+  colorMode: GlbColorMode;
+  colorHex?: string;
+  roughness?: number;
+  metalness?: number;
+}
+
 export interface ObjectVariantSpec {
   id: string;
   type: EditableObjectType;
@@ -269,6 +278,8 @@ export interface ObjectVariantSpec {
   generationTimeSec?: number;
   /** Baked orientation fix (0, 90, 180, -90) applied server-side without re-inference */
   yawFixDeg?: GlbYawFixDeg;
+  /** Optional post-process material/color/finish override applied to loaded GLB meshes */
+  glbStyle?: GlbStyleOverride;
   /** True for user-uploaded custom items synced from Firestore + AI/3D API */
   isCustom?: boolean;
   /** Real compressed uploaded mini-photo data URL */
@@ -1403,7 +1414,12 @@ export function getVariantSignature(spec: ObjectVariantSpec): string {
           )
           .join(';')
       : '';
-  const glbSig = spec.modelId ? `glb:${spec.modelId}:${spec.modelUrl ?? ''}:${spec.yawFixDeg ?? 0}` : '';
+  const glbStyleSig = spec.glbStyle
+    ? `${spec.glbStyle.colorMode}:${spec.glbStyle.colorHex ?? ''}:${spec.glbStyle.roughness ?? ''}:${spec.glbStyle.metalness ?? ''}`
+    : '';
+  const glbSig = spec.modelId
+    ? `glb:${spec.modelId}:${spec.modelUrl ?? ''}:${spec.yawFixDeg ?? 0}:${glbStyleSig}`
+    : '';
   return `${spec.id}|${spec.primaryHex}|${spec.secondaryHex}|${spec.metalHex}|${spec.roughness}|${spec.metalness}|${spec.textureKind}|${spec.glassTintHex ?? ''}|${dims}|${sh}|${partsSig}|${glbSig}|${spec.photoUrl ? spec.photoUrl.length : 0}|${spec.updatedAt ?? 0}`;
 }
 

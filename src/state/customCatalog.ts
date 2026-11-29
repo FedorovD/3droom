@@ -15,6 +15,7 @@ import {
   CustomPartSpec,
   EDITABLE_TYPE_ORDER,
   EditableObjectType,
+  GlbStyleOverride,
   GlbYawFixDeg,
   ObjectVariantSpec,
   VariantBayKind,
@@ -124,6 +125,7 @@ export interface CustomCatalogSpec {
   fileSizeBytes?: number;
   generationTimeSec?: number;
   yawFixDeg?: GlbYawFixDeg;
+  glbStyle?: GlbStyleOverride;
   subtitle: string;
 }
 
@@ -145,6 +147,8 @@ export interface Furniture3DGenerateResult {
   error?: string;
   statusCode?: number;
   retryAfterSec?: number;
+  appliedSummary?: string;
+  geometryNote?: string;
 }
 
 function sanitizeCatalogParts(raw: unknown): CustomPartSpec[] | undefined {
@@ -465,6 +469,39 @@ function sanitizeFirestoreItem(raw: Record<string, unknown>): CustomCatalogItem 
         typeof s.yawFixDeg === 'number' && ALLOWED_YAW_FIX.has(s.yawFixDeg)
           ? (s.yawFixDeg as GlbYawFixDeg)
           : undefined;
+      let glbStyle: GlbStyleOverride | undefined;
+      if (s.glbStyle && typeof s.glbStyle === 'object') {
+        const st = s.glbStyle as Record<string, unknown>;
+        const mode = st.colorMode;
+        if (mode === 'solid' || mode === 'tint' || mode === 'finish') {
+          const cHex =
+            typeof st.colorHex === 'string' && HEX_REGEX.test(st.colorHex)
+              ? st.colorHex.toLowerCase()
+              : undefined;
+          const rVal =
+            typeof st.roughness === 'number' &&
+            Number.isFinite(st.roughness) &&
+            st.roughness >= 0.05 &&
+            st.roughness <= 1.0
+              ? Number(st.roughness.toFixed(3))
+              : undefined;
+          const mVal =
+            typeof st.metalness === 'number' &&
+            Number.isFinite(st.metalness) &&
+            st.metalness >= 0 &&
+            st.metalness <= 1.0
+              ? Number(st.metalness.toFixed(3))
+              : undefined;
+          if (mode === 'finish' || cHex) {
+            glbStyle = {
+              colorMode: mode,
+              ...(cHex ? { colorHex: cHex } : {}),
+              ...(rVal !== undefined ? { roughness: rVal } : {}),
+              ...(mVal !== undefined ? { metalness: mVal } : {}),
+            };
+          }
+        }
+      }
 
       spec = {
         primaryHex: s.primaryHex,
@@ -483,6 +520,7 @@ function sanitizeFirestoreItem(raw: Record<string, unknown>): CustomCatalogItem 
         ...(fileSizeBytes !== undefined ? { fileSizeBytes } : {}),
         ...(generationTimeSec !== undefined ? { generationTimeSec } : {}),
         ...(yawFixDeg !== undefined ? { yawFixDeg } : {}),
+        ...(glbStyle ? { glbStyle } : {}),
         subtitle: typeof s.subtitle === 'string' ? s.subtitle : '',
       };
     }
@@ -622,6 +660,30 @@ function buildFirestorePayload(item: CustomCatalogItem): Record<string, unknown>
     }
     if (typeof item.spec.yawFixDeg === 'number' && ALLOWED_YAW_FIX.has(item.spec.yawFixDeg)) {
       cleanSpec.yawFixDeg = item.spec.yawFixDeg;
+    }
+    if (item.spec.glbStyle) {
+      const st = item.spec.glbStyle;
+      const cleanStyle: Record<string, unknown> = { colorMode: st.colorMode };
+      if (st.colorHex && HEX_REGEX.test(st.colorHex)) {
+        cleanStyle.colorHex = st.colorHex.toLowerCase();
+      }
+      if (
+        typeof st.roughness === 'number' &&
+        Number.isFinite(st.roughness) &&
+        st.roughness >= 0.05 &&
+        st.roughness <= 1.0
+      ) {
+        cleanStyle.roughness = Number(st.roughness.toFixed(3));
+      }
+      if (
+        typeof st.metalness === 'number' &&
+        Number.isFinite(st.metalness) &&
+        st.metalness >= 0 &&
+        st.metalness <= 1.0
+      ) {
+        cleanStyle.metalness = Number(st.metalness.toFixed(3));
+      }
+      cleanSpec.glbStyle = cleanStyle;
     }
     payload.spec = cleanSpec;
   }
@@ -1095,6 +1157,11 @@ export async function generateFurniture3DItem(
   options?: {
     preferredPhotoIndex?: number | null;
     overrideItemId?: string;
+    feedbackText?: string;
+    regenerate?: boolean;
+    forceMeshRegen?: boolean;
+    seed?: number;
+    onProgress?: (elapsedSec: number) => void;
   }
 ): Promise<Furniture3DGenerateResult> {
   const effectivePreferredIndex =
@@ -1112,7 +1179,174 @@ export async function generateFurniture3DItem(
       ? effectivePreferredIndex
       : undefined;
 
+  const effectiveFeedback =
+    options && 'feedbackText' in options
+      ? (options.feedbackText ?? '').trim().slice(0, 1000)
+      : (item.refinementNotes?.trim().slice(0, 1000) ?? '');
+
+  // Parse actionable GLB material/color/finish/dimension refinements from feedbackText.
+  // Because Hunyuan3D-2mini is strictly Image-to-3D, color/material/size requests are applied
+  // directly to the GLB material/scale (instantly if the GLB already exists and shape didn't change).
+  interface ParsedGlbRefinement {
+    glbStyle?: GlbStyleOverride;
+    dimensionsM?: [number, number, number];
+    resetStyle: boolean;
+    requiresGeometryRegen: boolean;
+    summaryRu: string;
+  }
+
+  let parsedRefinement: ParsedGlbRefinement | null = null;
+  if (effectiveFeedback) {
+    try {
+      const parseResp = await fetch('/api/furniture3d/parse-refinement', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({
+          title: item.title,
+          type: item.type,
+          specsText: item.specsText,
+          feedbackText: effectiveFeedback,
+          ...(item.spec?.dimensionsM ? { currentDimensionsM: item.spec.dimensionsM } : {}),
+        }),
+      });
+      if (parseResp.ok) {
+        const p = (await parseResp.json().catch(() => null)) as Record<string, unknown> | null;
+        if (p) {
+          const mode = p.colorMode;
+          const colorHex =
+            typeof p.colorHex === 'string' && HEX_REGEX.test(p.colorHex)
+              ? p.colorHex.toLowerCase()
+              : undefined;
+          const roughness =
+            typeof p.roughness === 'number' &&
+            Number.isFinite(p.roughness) &&
+            p.roughness >= 0.05 &&
+            p.roughness <= 1.0
+              ? Number(p.roughness.toFixed(3))
+              : undefined;
+          const metalness =
+            typeof p.metalness === 'number' &&
+            Number.isFinite(p.metalness) &&
+            p.metalness >= 0 &&
+            p.metalness <= 1.0
+              ? Number(p.metalness.toFixed(3))
+              : undefined;
+
+          let glbStyle: GlbStyleOverride | undefined;
+          if ((mode === 'solid' || mode === 'tint') && colorHex) {
+            glbStyle = {
+              colorMode: mode,
+              colorHex,
+              ...(roughness !== undefined ? { roughness } : {}),
+              ...(metalness !== undefined ? { metalness } : {}),
+            };
+          } else if (mode === 'finish' && (roughness !== undefined || metalness !== undefined)) {
+            glbStyle = {
+              colorMode: 'finish',
+              ...(roughness !== undefined ? { roughness } : {}),
+              ...(metalness !== undefined ? { metalness } : {}),
+            };
+          }
+
+          const dimensionsM =
+            Array.isArray(p.dimensionsM) &&
+            p.dimensionsM.length === 3 &&
+            p.dimensionsM.every((n) => typeof n === 'number' && Number.isFinite(n))
+              ? ([p.dimensionsM[0], p.dimensionsM[1], p.dimensionsM[2]] as [number, number, number])
+              : undefined;
+
+          parsedRefinement = {
+            glbStyle,
+            dimensionsM,
+            resetStyle: Boolean(p.resetStyle),
+            requiresGeometryRegen: Boolean(p.requiresGeometryRegen),
+            summaryRu: typeof p.summaryRu === 'string' ? p.summaryRu.trim() : '',
+          };
+        }
+      }
+    } catch {
+      // Fall through to standard GLB generation if parser request fails
+    }
+  }
+
+  // Fast path 1: user explicitly cleared refinement text on an existing styled GLB -> restore original texture immediately
+  const photoChoiceChanged = validPreferredIndex !== item.preferredPhotoIndex;
+  const forceMeshRegen = options?.forceMeshRegen === true;
+  const explicitlyClearedFeedback =
+    !forceMeshRegen &&
+    Boolean(options && 'feedbackText' in options) &&
+    effectiveFeedback.length === 0 &&
+    Boolean(item.spec?.modelId && item.spec.glbStyle) &&
+    !photoChoiceChanged;
+
+  if (explicitlyClearedFeedback && item.spec) {
+    const { glbStyle: _removed, ...restSpec } = item.spec;
+    void _removed;
+    const synced: CustomCatalogItem = {
+      ...item,
+      preferredPhotoIndex: validPreferredIndex,
+      refinementNotes: undefined,
+      status: 'synced',
+      spec: restSpec,
+      errorMessage: undefined,
+      updatedAt: Date.now(),
+    };
+    await updateCustomCatalogItem(synced);
+    return {
+      item: synced,
+      ok: true,
+      appliedSummary: 'Восстановлены исходные текстуры GLB',
+    };
+  }
+
+  // Fast path 2: if the GLB already exists, the frontal photo didn't change, and the user's
+  // refinement only modifies color/finish/dimensions (or restores original photo texture),
+  // apply it directly to the existing GLB without waiting ~40s for Hunyuan3D to re-run.
+  const canApplyStyleInPlace =
+    !forceMeshRegen &&
+    Boolean(item.spec?.modelId) &&
+    !photoChoiceChanged &&
+    parsedRefinement !== null &&
+    !parsedRefinement.requiresGeometryRegen &&
+    (Boolean(parsedRefinement.glbStyle) ||
+      parsedRefinement.resetStyle ||
+      Boolean(parsedRefinement.dimensionsM));
+
+  if (canApplyStyleInPlace && item.spec && parsedRefinement) {
+    const nextGlbStyle = parsedRefinement.resetStyle
+      ? undefined
+      : (parsedRefinement.glbStyle ?? item.spec.glbStyle);
+    const nextDims = parsedRefinement.dimensionsM ?? item.spec.dimensionsM;
+    const nextSpec: CustomCatalogSpec = {
+      ...item.spec,
+      ...(nextGlbStyle?.roughness !== undefined ? { roughness: nextGlbStyle.roughness } : {}),
+      ...(nextGlbStyle?.metalness !== undefined ? { metalness: nextGlbStyle.metalness } : {}),
+      ...(nextDims ? { dimensionsM: nextDims } : {}),
+      glbStyle: nextGlbStyle,
+    };
+    const synced: CustomCatalogItem = {
+      ...item,
+      preferredPhotoIndex: validPreferredIndex,
+      refinementNotes: parsedRefinement.resetStyle ? undefined : effectiveFeedback || undefined,
+      status: 'synced',
+      spec: nextSpec,
+      errorMessage: undefined,
+      updatedAt: Date.now(),
+    };
+    await updateCustomCatalogItem(synced);
+    return {
+      item: synced,
+      ok: true,
+      appliedSummary: parsedRefinement.summaryRu || 'Стиль GLB-модели обновлён',
+    };
+  }
+
   const stableItemId = options?.overrideItemId?.trim() || item.id;
+  const shouldRegenerate = options?.regenerate === true || Boolean(item.spec?.modelId);
+  const validSeed =
+    typeof options?.seed === 'number' && Number.isSafeInteger(options.seed) && options.seed >= 0
+      ? options.seed
+      : undefined;
 
   const encoder = new TextEncoder();
   let workingPhotos = item.photos.slice(0, 4);
@@ -1123,8 +1357,11 @@ export async function generateFurniture3DItem(
       type: item.type,
       title: item.title,
       specsText: item.specsText,
+      ...(effectiveFeedback ? { feedbackText: effectiveFeedback } : {}),
       photos: photosArr,
       ...(validPreferredIndex !== undefined ? { preferredPhotoIndex: validPreferredIndex } : {}),
+      ...(shouldRegenerate ? { regenerate: true } : {}),
+      ...(validSeed !== undefined ? { seed: validSeed } : {}),
     });
 
   let serialized = buildPayloadString(workingPhotos);
@@ -1161,57 +1398,65 @@ export async function generateFurniture3DItem(
     };
   }
 
-  let response: Response;
-  try {
-    // Strictly single request — NEVER auto-retry on disconnect because the server may continue running
-    response = await fetch('/api/furniture3d/generate', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-      },
-      body: serialized,
-    });
-  } catch {
-    return {
-      item,
-      ok: false,
-      error:
-        'Соединение прервано во время генерации. Повторная отправка не выполняется автоматически, так как сервер мог продолжить работу.',
-    };
-  }
-
-  const data = (await response.json().catch(() => null)) as Record<string, unknown> | null;
-  const retryAfterSec = parseRetryAfterHeader(response, data?.retryAfterSec);
-
-  if (!response.ok || !data || typeof data.modelId !== 'string') {
-    const serverMsg = typeof data?.error === 'string' ? data.error : '';
-    let error = serverMsg;
-    if (!error) {
-      if (response.status === 401) {
-        error = 'Ошибка авторизации Furniture 3D API (401). Проверьте серверный токен.';
-      } else if (response.status === 413) {
-        error = 'Запрос превышает лимит 15 МБ (413). Уменьшите фотографии.';
-      } else if (response.status === 422) {
-        error = 'Некорректные параметры генерации (422). Проверьте фото, тип и размеры.';
-      } else if (response.status === 429) {
-        error = retryAfterSec
-          ? `Очередь 3D-генерации заполнена (429). Повторите через ${retryAfterSec} сек.`
-          : 'Очередь 3D-генерации заполнена (429). Подождите немного и повторите.';
-      } else if (response.status === 503) {
-        error = 'Сервис 3D-генерации временно недоступен (503).';
-      } else {
-        error = `Ошибка генерации 3D-модели (HTTP ${response.status}).`;
+  const readJsonSafely = async (
+    resp: Response
+  ): Promise<{ json: Record<string, unknown> | null; isJson: boolean }> => {
+    const ct = (resp.headers.get('content-type') ?? '').toLowerCase();
+    const text = await resp.text().catch(() => '');
+    if (!text.trim()) return { json: null, isJson: false };
+    try {
+      const parsed = JSON.parse(text) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return { json: parsed as Record<string, unknown>, isJson: true };
       }
+      return { json: null, isJson: ct.includes('application/json') };
+    } catch {
+      return { json: null, isJson: false };
     }
+  };
 
+  const formatFailureMessage = (
+    status: number,
+    serverMsg: string,
+    retryAfterSec?: number,
+    wasNonJson200 = false
+  ): string => {
+    if (serverMsg) return serverMsg;
+    if (status === 401) {
+      return 'Ошибка авторизации Furniture 3D API (401). Проверьте серверный токен.';
+    }
+    if (status === 413) {
+      return 'Запрос превышает лимит 15 МБ (413). Уменьшите фотографии.';
+    }
+    if (status === 422) {
+      return 'Некорректные параметры генерации (422). Проверьте фото, тип и размеры.';
+    }
+    if (status === 429) {
+      return retryAfterSec
+        ? `Очередь 3D-генерации заполнена (429). Повторите через ${retryAfterSec} сек.`
+        : 'Очередь 3D-генерации заполнена (429). Подождите немного и повторите.';
+    }
+    if (status === 503) {
+      return 'Сервис 3D-генерации временно недоступен (503).';
+    }
+    if (wasNonJson200) {
+      return 'Прокси-сервер вернул пустой или HTML-ответ вместо JSON (HTTP 200). Повторите попытку через пару секунд.';
+    }
+    return `Ошибка генерации 3D-модели (HTTP ${status}).`;
+  };
+
+  const failResult = async (
+    error: string,
+    statusCode?: number,
+    retryAfterSec?: number
+  ): Promise<Furniture3DGenerateResult> => {
     // Keep any already-synced model intact in the scene on failure
     if (item.status === 'synced' && item.spec) {
       return {
         item,
         ok: false,
         error,
-        statusCode: response.status,
+        statusCode,
         retryAfterSec,
       };
     }
@@ -1219,6 +1464,7 @@ export async function generateFurniture3DItem(
     const failed: CustomCatalogItem = {
       ...item,
       preferredPhotoIndex: validPreferredIndex,
+      refinementNotes: effectiveFeedback || item.refinementNotes,
       status: 'error',
       errorMessage: error.slice(0, 300),
       updatedAt: Date.now(),
@@ -1228,9 +1474,195 @@ export async function generateFurniture3DItem(
       item: failed,
       ok: false,
       error,
-      statusCode: response.status,
+      statusCode,
       retryAfterSec,
     };
+  };
+
+  // Step 1: Submit to short-lived async job endpoint so reverse proxies never drop long GPU streams.
+  // If the preview proxy intercepts the very first request with a non-JSON HTML HTTP 200 page
+  // (meaning Express never received it), safely retry submission once after a short pause.
+  let data: Record<string, unknown> | null = null;
+  let finalStatus = 200;
+  let finalRetryAfterSec: number | undefined;
+  let finalNonJson200 = false;
+
+  let submitJobId: string | null = null;
+  let fallbackToSyncEndpoint = false;
+
+  for (let submitAttempt = 0; submitAttempt < 2; submitAttempt++) {
+    let submitResp: Response;
+    try {
+      submitResp = await fetch('/api/furniture3d/jobs', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: serialized,
+      });
+    } catch {
+      return failResult(
+        'Соединение прервано при отправке задачи на генерацию. Повторная отправка не выполняется автоматически, так как сервер мог продолжить работу.'
+      );
+    }
+
+    const parsedSubmit = await readJsonSafely(submitResp);
+    finalStatus = submitResp.status;
+    finalRetryAfterSec = parseRetryAfterHeader(submitResp, parsedSubmit.json?.retryAfterSec);
+
+    // Non-JSON response (e.g. HTTP 200 HTML interstitial from Cloud Run / preview proxy) -> Express never saw it
+    if (!parsedSubmit.isJson) {
+      if (submitAttempt === 0) {
+        await new Promise((r) => setTimeout(r, 750));
+        continue;
+      }
+      finalNonJson200 = submitResp.status === 200;
+      return failResult(
+        formatFailureMessage(submitResp.status, '', finalRetryAfterSec, finalNonJson200),
+        submitResp.status,
+        finalRetryAfterSec
+      );
+    }
+
+    if (submitResp.status === 404) {
+      fallbackToSyncEndpoint = true;
+      break;
+    }
+
+    if (!submitResp.ok || typeof parsedSubmit.json?.jobId !== 'string') {
+      const msg = typeof parsedSubmit.json?.error === 'string' ? parsedSubmit.json.error : '';
+      return failResult(
+        formatFailureMessage(submitResp.status, msg, finalRetryAfterSec),
+        submitResp.status,
+        finalRetryAfterSec
+      );
+    }
+
+    submitJobId = parsedSubmit.json.jobId;
+    break;
+  }
+
+  if (submitJobId) {
+    // Step 2: Poll short-lived GET /api/furniture3d/jobs/:jobId until GPU inference completes.
+    const pollStartedAt = Date.now();
+    const maxPollMs = 10 * 60 * 1000 + 20_000;
+    let consecutivePollGlitches = 0;
+
+    while (Date.now() - pollStartedAt < maxPollMs) {
+      await new Promise((r) => setTimeout(r, 1800));
+      let pollResp: Response;
+      try {
+        pollResp = await fetch(`/api/furniture3d/jobs/${encodeURIComponent(submitJobId)}`, {
+          method: 'GET',
+          headers: { Accept: 'application/json' },
+          cache: 'no-store',
+        });
+      } catch {
+        consecutivePollGlitches += 1;
+        if (consecutivePollGlitches >= 8) {
+          return failResult(
+            'Соединение прервано во время ожидания генерации. Повторная отправка не выполняется автоматически, так как сервер мог продолжить работу.'
+          );
+        }
+        continue;
+      }
+
+      const parsedPoll = await readJsonSafely(pollResp);
+      if (!parsedPoll.isJson || !parsedPoll.json) {
+        // Transient HTML/empty response from preview proxy during GET poll — keep polling safely!
+        consecutivePollGlitches += 1;
+        if (consecutivePollGlitches >= 8) {
+          return failResult(
+            formatFailureMessage(pollResp.status, '', undefined, pollResp.status === 200),
+            pollResp.status
+          );
+        }
+        continue;
+      }
+
+      consecutivePollGlitches = 0;
+
+      if (!pollResp.ok) {
+        const msg = typeof parsedPoll.json.error === 'string' ? parsedPoll.json.error : '';
+        return failResult(
+          formatFailureMessage(pollResp.status, msg),
+          pollResp.status
+        );
+      }
+
+      const status = parsedPoll.json.status;
+      if (typeof parsedPoll.json.elapsedSec === 'number') {
+        options?.onProgress?.(parsedPoll.json.elapsedSec);
+      }
+
+      if (status === 'running') {
+        continue;
+      }
+
+      if (status === 'done' && parsedPoll.json.result && typeof parsedPoll.json.result === 'object') {
+        data = parsedPoll.json.result as Record<string, unknown>;
+        finalStatus = 200;
+        break;
+      }
+
+      const errStatus =
+        typeof parsedPoll.json.statusCode === 'number' ? parsedPoll.json.statusCode : 503;
+      const errMsg = typeof parsedPoll.json.error === 'string' ? parsedPoll.json.error : '';
+      const errRetry =
+        typeof parsedPoll.json.retryAfterSec === 'number'
+          ? parsedPoll.json.retryAfterSec
+          : undefined;
+      return failResult(formatFailureMessage(errStatus, errMsg, errRetry), errStatus, errRetry);
+    }
+
+    if (!data) {
+      return failResult(
+        'Превышено время ожидания ответа от 3D-сервера. Не отправляйте запрос сразу повторно — генерация может ещё идти.',
+        503
+      );
+    }
+  } else if (fallbackToSyncEndpoint) {
+    // Legacy synchronous endpoint fallback (never auto-retried after a JSON error or disconnect)
+    let response: Response;
+    try {
+      response = await fetch('/api/furniture3d/generate', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: serialized,
+      });
+    } catch {
+      return failResult(
+        'Соединение прервано во время генерации. Повторная отправка не выполняется автоматически, так как сервер мог продолжить работу.'
+      );
+    }
+
+    const parsedSync = await readJsonSafely(response);
+    finalStatus = response.status;
+    finalRetryAfterSec = parseRetryAfterHeader(response, parsedSync.json?.retryAfterSec);
+    finalNonJson200 = response.status === 200 && !parsedSync.isJson;
+    if (response.ok && parsedSync.json) {
+      data = parsedSync.json;
+    } else {
+      const serverMsg = typeof parsedSync.json?.error === 'string' ? parsedSync.json.error : '';
+      return failResult(
+        formatFailureMessage(response.status, serverMsg, finalRetryAfterSec, finalNonJson200),
+        response.status,
+        finalRetryAfterSec
+      );
+    }
+  }
+
+  if (!data || typeof data.modelId !== 'string') {
+    const serverMsg = typeof data?.error === 'string' ? data.error : '';
+    return failResult(
+      formatFailureMessage(finalStatus, serverMsg, finalRetryAfterSec, finalNonJson200),
+      finalStatus,
+      finalRetryAfterSec
+    );
   }
 
   const prevSpec = item.spec;
@@ -1255,15 +1687,21 @@ export async function generateFurniture3DItem(
         ? `${Math.round(dims[0] * 100)}×${Math.round(dims[2] * 100)}×${Math.round(dims[1] * 100)} см · GLB`
         : (prevSpec?.subtitle ?? '3D-модель GLB');
 
+  const resolvedGlbStyle =
+    !effectiveFeedback || parsedRefinement?.resetStyle
+      ? undefined
+      : (parsedRefinement?.glbStyle ?? prevSpec?.glbStyle);
+  const resolvedDims = parsedRefinement?.dimensionsM ?? dims;
+
   const nextSpec: CustomCatalogSpec = {
     primaryHex,
     secondaryHex,
     metalHex: prevSpec?.metalHex ?? '#333638',
-    roughness: prevSpec?.roughness ?? 0.65,
-    metalness: prevSpec?.metalness ?? 0.04,
+    roughness: resolvedGlbStyle?.roughness ?? prevSpec?.roughness ?? 0.65,
+    metalness: resolvedGlbStyle?.metalness ?? prevSpec?.metalness ?? 0.04,
     textureKind: prevSpec?.textureKind ?? defaultTextureKindForType(item.type),
     ...(prevSpec?.glassTintHex ? { glassTintHex: prevSpec.glassTintHex } : {}),
-    ...(dims ? { dimensionsM: dims } : {}),
+    ...(resolvedDims ? { dimensionsM: resolvedDims } : {}),
     ...(prevSpec?.shape ? { shape: prevSpec.shape } : {}),
     ...(prevSpec?.parts ? { parts: prevSpec.parts } : {}),
     modelId: data.modelId,
@@ -1277,12 +1715,14 @@ export async function generateFurniture3DItem(
       ? { generationTimeSec: Number(data.generationTimeSec.toFixed(2)) }
       : {}),
     yawFixDeg: 0,
+    ...(resolvedGlbStyle ? { glbStyle: resolvedGlbStyle } : {}),
     subtitle,
   };
 
   const synced: CustomCatalogItem = {
     ...item,
     preferredPhotoIndex: validPreferredIndex,
+    refinementNotes: parsedRefinement?.resetStyle ? undefined : effectiveFeedback || undefined,
     status: 'synced',
     spec: nextSpec,
     errorMessage: undefined,
@@ -1290,7 +1730,17 @@ export async function generateFurniture3DItem(
   };
 
   await updateCustomCatalogItem(synced);
-  return { item: synced, ok: true };
+  return {
+    item: synced,
+    ok: true,
+    ...(parsedRefinement?.summaryRu ? { appliedSummary: parsedRefinement.summaryRu } : {}),
+    ...(parsedRefinement?.requiresGeometryRegen
+      ? {
+          geometryNote:
+            'Локальный GLB-сервер (Hunyuan3D) строит форму строго по фото — для изменения геометрии текстом загрузите другое фото или используйте режим Gemini.',
+        }
+      : {}),
+  };
 }
 
 /**
@@ -1407,6 +1857,7 @@ export function customItemsToVariantSpecs(
       fileSizeBytes: item.spec.fileSizeBytes,
       generationTimeSec: item.spec.generationTimeSec,
       yawFixDeg: item.spec.yawFixDeg,
+      glbStyle: item.spec.glbStyle,
       isCustom: true,
       thumbnailUrl: item.thumbnailUrl,
       photoUrl: item.photos[item.preferredPhotoIndex ?? 0] ?? item.photos[0],

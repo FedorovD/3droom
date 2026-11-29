@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express, { Request, Response } from 'express';
@@ -1165,56 +1166,78 @@ async function startServer(): Promise<void> {
     }
   });
 
-  app.post('/api/furniture3d/generate', async (req: Request, res: Response) => {
-    const cfg = getFurniture3DConfig();
-    if (!cfg) {
-      res.status(503).json({
-        error:
-          'Furniture 3D API не настроен. Укажите FURNITURE_3D_API_URL и FURNITURE_3D_API_TOKEN в Settings → Secrets.',
-      });
-      return;
-    }
-    if (!cfg.token) {
-      res.status(401).json({
-        error: 'Серверный токен FURNITURE_3D_API_TOKEN не задан. Добавьте его в Settings → Secrets.',
-      });
-      return;
-    }
+  interface Furniture3DJob {
+    jobId: string;
+    itemId: string;
+    status: 'running' | 'done' | 'error';
+    createdAt: number;
+    finishedAt?: number;
+    result?: ReturnType<typeof sanitizeFurniture3DResponse>;
+    statusCode?: number;
+    error?: string;
+    retryAfterSec?: number;
+  }
 
-    const body = (req.body ?? {}) as Record<string, unknown>;
+  const furniture3DJobs = new Map<string, Furniture3DJob>();
+  const FURNITURE_3D_JOB_TTL_MS = 30 * 60 * 1000;
+
+  const pruneFurniture3DJobs = () => {
+    const now = Date.now();
+    for (const [id, job] of furniture3DJobs.entries()) {
+      const refTime = job.finishedAt ?? job.createdAt;
+      if (now - refTime > FURNITURE_3D_JOB_TTL_MS) {
+        furniture3DJobs.delete(id);
+      }
+    }
+    if (furniture3DJobs.size > 60) {
+      const oldest = Array.from(furniture3DJobs.values())
+        .filter((j) => j.status !== 'running')
+        .sort((a, b) => a.createdAt - b.createdAt);
+      for (const j of oldest.slice(0, furniture3DJobs.size - 50)) {
+        furniture3DJobs.delete(j.jobId);
+      }
+    }
+  };
+
+  const validateFurniture3DGenerateRequest = (
+    rawBody: unknown
+  ):
+    | { ok: true; itemId: string; serialized: string }
+    | { ok: false; status: number; error: string } => {
+    const body = (rawBody ?? {}) as Record<string, unknown>;
     const itemId = typeof body.itemId === 'string' ? body.itemId.trim() : '';
     const itemType = typeof body.type === 'string' ? body.type.trim() : '';
     const title = typeof body.title === 'string' ? body.title.trim() : '';
     const specsText = typeof body.specsText === 'string' ? body.specsText.trim() : '';
+    const feedbackText = typeof body.feedbackText === 'string' ? body.feedbackText.trim() : '';
     const photos = Array.isArray(body.photos) ? body.photos : [];
     const hasPreferredPhoto = body.preferredPhotoIndex !== undefined && body.preferredPhotoIndex !== null;
+    const regenerate = body.regenerate === true;
+    const hasSeed = body.seed !== undefined && body.seed !== null;
 
     if (!FURNITURE_3D_ITEM_ID_REGEX.test(itemId)) {
-      res.status(422).json({ error: 'Некорректный идентификатор предмета (itemId).' });
-      return;
+      return { ok: false, status: 422, error: 'Некорректный идентификатор предмета (itemId).' };
     }
     if (!ALLOWED_TYPES.has(itemType)) {
-      res.status(422).json({ error: 'Недопустимый тип предмета.' });
-      return;
+      return { ok: false, status: 422, error: 'Недопустимый тип предмета.' };
     }
     if (title.length < 1 || title.length > 120) {
-      res.status(422).json({ error: 'Название должно быть от 1 до 120 символов.' });
-      return;
+      return { ok: false, status: 422, error: 'Название должно быть от 1 до 120 символов.' };
     }
     if (specsText.length > 2000) {
-      res.status(422).json({ error: 'Описание с размерами слишком длинное.' });
-      return;
+      return { ok: false, status: 422, error: 'Описание с размерами слишком длинное.' };
+    }
+    if (feedbackText.length > 2000) {
+      return { ok: false, status: 422, error: 'Текст правок слишком длинный (максимум 2000 символов).' };
     }
     if (photos.length < 1 || photos.length > 4) {
-      res.status(422).json({ error: 'Загрузите от 1 до 4 фотографий предмета.' });
-      return;
+      return { ok: false, status: 422, error: 'Загрузите от 1 до 4 фотографий предмета.' };
     }
 
     const cleanPhotos: string[] = [];
     for (const entry of photos) {
       if (typeof entry !== 'string' || !DATA_URL_IMAGE_REGEX.test(entry)) {
-        res.status(422).json({ error: 'Поддерживаются только изображения JPEG, PNG или WebP.' });
-        return;
+        return { ok: false, status: 422, error: 'Поддерживаются только изображения JPEG, PNG или WebP.' };
       }
       cleanPhotos.push(entry);
     }
@@ -1227,10 +1250,21 @@ async function startServer(): Promise<void> {
         body.preferredPhotoIndex < 0 ||
         body.preferredPhotoIndex >= cleanPhotos.length
       ) {
-        res.status(422).json({ error: 'Некорректный индекс фронтального фото.' });
-        return;
+        return { ok: false, status: 422, error: 'Некорректный индекс фронтального фото.' };
       }
       preferredPhotoIndex = body.preferredPhotoIndex;
+    }
+
+    let seed: number | undefined;
+    if (hasSeed) {
+      if (
+        typeof body.seed !== 'number' ||
+        !Number.isSafeInteger(body.seed) ||
+        body.seed < 0
+      ) {
+        return { ok: false, status: 422, error: 'Некорректное значение seed (нужно целое число ≥ 0).' };
+      }
+      seed = body.seed;
     }
 
     const outboundPayload: Record<string, unknown> = {
@@ -1238,18 +1272,32 @@ async function startServer(): Promise<void> {
       type: itemType,
       title,
       specsText,
+      ...(feedbackText ? { feedbackText } : {}),
       photos: cleanPhotos,
       ...(preferredPhotoIndex !== undefined ? { preferredPhotoIndex } : {}),
+      ...(regenerate ? { regenerate: true } : {}),
+      ...(seed !== undefined ? { seed } : {}),
     };
 
     const serialized = JSON.stringify(outboundPayload);
     if (Buffer.byteLength(serialized, 'utf8') > FURNITURE_3D_MAX_JSON_BYTES) {
-      res.status(413).json({
+      return {
+        ok: false,
+        status: 413,
         error: 'Размер JSON-запроса превышает лимит 15 000 000 байт. Уменьшите фотографии и повторите.',
-      });
-      return;
+      };
     }
 
+    return { ok: true, itemId, serialized };
+  };
+
+  const executeUpstreamFurniture3DGenerate = async (
+    cfg: Furniture3DConfig,
+    serialized: string
+  ): Promise<
+    | { ok: true; result: NonNullable<ReturnType<typeof sanitizeFurniture3DResponse>> }
+    | { ok: false; status: number; error: string; retryAfterHeader?: string | null; retryAfterSec?: number }
+  > => {
     // Generous timeout (10 min) because the first inference may download model weights.
     // Never auto-retry on disconnect: upstream may still be running the job.
     const controller = new AbortController();
@@ -1269,45 +1317,425 @@ async function startServer(): Promise<void> {
 
       const retryAfterHeader = upstream.headers.get('retry-after');
       const retryAfterSec = parseRetryAfterSec(retryAfterHeader);
-      if (retryAfterHeader) {
-        res.setHeader('Retry-After', retryAfterHeader);
-      }
-
       const parsed = (await upstream.json().catch(() => null)) as Record<string, unknown> | null;
+
       if (!upstream.ok) {
         const msg = formatFurniture3DUpstreamError(
           upstream.status,
           extractUpstreamErrorMessage(parsed),
           retryAfterSec
         );
-        res.status(upstream.status).json({
+        return {
+          ok: false,
+          status: upstream.status,
           error: msg,
-          ...(retryAfterSec !== undefined ? { retryAfterSec } : {}),
-        });
-        return;
+          retryAfterHeader,
+          retryAfterSec,
+        };
       }
 
       const clean = parsed ? sanitizeFurniture3DResponse(parsed, undefined, cfg.publicBaseUrl) : null;
       if (!clean) {
-        res.status(502).json({
+        return {
+          ok: false,
+          status: 502,
           error: 'Сервер Furniture 3D вернул некорректный ответ без modelId.',
-        });
-        return;
+        };
       }
 
-      res.status(200).json(clean);
+      return { ok: true, result: clean };
     } catch (err) {
       const isAbort = err instanceof Error && err.name === 'AbortError';
-      res.status(503).json({
+      return {
+        ok: false,
+        status: 503,
         error: cfg.isPrivateOrLoopback
           ? describeFurniture3DNetworkError(err, cfg)
           : isAbort
             ? 'Превышено время ожидания ответа от 3D-сервера. Не отправляйте запрос сразу повторно — генерация может ещё идти.'
             : 'Соединение с 3D-сервером прервано. Сервер мог продолжить генерацию — проверьте статус перед повторной отправкой.',
-      });
+      };
     } finally {
       clearTimeout(timer);
     }
+  };
+
+  // Async job submission: returns immediately (<50ms) so Cloud Run / preview proxies
+  // never time out or drop long-running GPU inference streams with an empty/HTML HTTP 200.
+  app.post('/api/furniture3d/jobs', (req: Request, res: Response) => {
+    const cfg = getFurniture3DConfig();
+    if (!cfg) {
+      res.status(503).json({
+        error:
+          'Furniture 3D API не настроен. Укажите FURNITURE_3D_API_URL и FURNITURE_3D_API_TOKEN в Settings → Secrets.',
+      });
+      return;
+    }
+    if (!cfg.token) {
+      res.status(401).json({
+        error: 'Серверный токен FURNITURE_3D_API_TOKEN не задан. Добавьте его в Settings → Secrets.',
+      });
+      return;
+    }
+
+    const validated = validateFurniture3DGenerateRequest(req.body);
+    if (!validated.ok) {
+      res.status(validated.status).json({ error: validated.error });
+      return;
+    }
+
+    pruneFurniture3DJobs();
+
+    // Reuse an already-running server job for the exact same itemId to avoid duplicate GPU inference
+    for (const existing of furniture3DJobs.values()) {
+      if (existing.itemId === validated.itemId && existing.status === 'running') {
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(202).json({ jobId: existing.jobId, status: 'running' });
+        return;
+      }
+    }
+
+    const jobId = `f3d_${crypto.randomBytes(8).toString('hex')}`;
+    const job: Furniture3DJob = {
+      jobId,
+      itemId: validated.itemId,
+      status: 'running',
+      createdAt: Date.now(),
+    };
+    furniture3DJobs.set(jobId, job);
+
+    void executeUpstreamFurniture3DGenerate(cfg, validated.serialized).then((outcome) => {
+      job.finishedAt = Date.now();
+      if (outcome.ok) {
+        job.status = 'done';
+        job.result = outcome.result;
+      } else {
+        job.status = 'error';
+        job.statusCode = outcome.status;
+        job.error = outcome.error;
+        job.retryAfterSec = outcome.retryAfterSec;
+      }
+    });
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(202).json({ jobId, status: 'running' });
+  });
+
+  app.get('/api/furniture3d/jobs/:jobId', (req: Request, res: Response) => {
+    const jobId = typeof req.params.jobId === 'string' ? req.params.jobId.trim() : '';
+    const job = furniture3DJobs.get(jobId);
+    res.setHeader('Cache-Control', 'no-store');
+    if (!job) {
+      res.status(404).json({ error: 'Задача генерации 3D не найдена или истекла.' });
+      return;
+    }
+    const elapsedSec = Math.max(0, Math.round((Date.now() - job.createdAt) / 1000));
+    if (job.status === 'running') {
+      res.status(200).json({ jobId: job.jobId, status: 'running', elapsedSec });
+      return;
+    }
+    if (job.status === 'done' && job.result) {
+      res.status(200).json({
+        jobId: job.jobId,
+        status: 'done',
+        elapsedSec,
+        result: job.result,
+      });
+      return;
+    }
+    res.status(200).json({
+      jobId: job.jobId,
+      status: 'error',
+      elapsedSec,
+      statusCode: job.statusCode ?? 503,
+      error: job.error ?? 'Ошибка генерации 3D-модели.',
+      ...(job.retryAfterSec !== undefined ? { retryAfterSec: job.retryAfterSec } : {}),
+    });
+  });
+
+  // Fast Free-Tier Gemini parser for GLB text refinements (solid recolor, tint, finish, dimensions).
+  // Hunyuan3D-2mini is strictly Image-to-3D and ignores text-only style requests, so we parse
+  // actionable material/color/size overrides server-side and apply them cleanly in Three.js.
+  const heuristicParseGlbRefinement = (feedbackText: string) => {
+    const low = feedbackText.toLowerCase();
+    const isRestore =
+      /исходн|оригинал|как на фото|верни цвет|сброс.*цвет|убери.*окрас/i.test(low);
+    if (isRestore) {
+      return {
+        colorMode: 'none' as const,
+        resetStyle: true,
+        requiresGeometryRegen: false,
+        summaryRu: 'Восстановлены исходные текстуры и цвет с фото',
+      };
+    }
+
+    const COLOR_MAP: Array<[RegExp, string, string]> = [
+      [/красн|алый|бордов|бургунд|вишнев|red|crimson|burgundy/i, '#b91c1c', 'красный'],
+      [/бел|молоч|слонов|айвори|white|ivory/i, '#f1efe9', 'белый'],
+      [/ч[её]рн|антрацит|графит|black|charcoal/i, '#1f2023', 'чёрный'],
+      [/сер[ыоа]|стальн|пепельн|grey|gray/i, '#8c9094', 'серый'],
+      [/бежев|песочн|кремов|тауп|beige|sand|cream|taupe/i, '#d6c7b2', 'бежевый'],
+      [/син|голуб|индиго|лазур|blue|navy/i, '#2b547e', 'синий'],
+      [/зел[её]н|оливк|шалфе|хвойн|изумруд|green|olive|sage/i, '#4e6b54', 'зелёный'],
+      [/ж[её]лт|горчич|охр|yellow|mustard/i, '#d4a62a', 'жёлтый'],
+      [/оранжев|терракот|рыж|orange|terracotta/i, '#c96234', 'терракотовый'],
+      [/коричнев|орех|дуб|венге|шоколад|каштан|brown|walnut|oak/i, '#6e4c36', 'коричневый'],
+      [/розов|пудров|pink|blush/i, '#d699a5', 'розовый'],
+      [/фиолетов|сиренев|лаванд|purple|violet/i, '#6d4c7d', 'фиолетовый'],
+      [/золот|латун|gold|brass/i, '#c5a059', 'золотой'],
+    ];
+
+    let colorHex: string | undefined;
+    let colorName = '';
+    for (const [re, hex, name] of COLOR_MAP) {
+      if (re.test(low)) {
+        colorHex = hex;
+        colorName = name;
+        break;
+      }
+    }
+    const hexMatch = feedbackText.match(/#[0-9a-fA-F]{6}\b/);
+    if (hexMatch) {
+      colorHex = hexMatch[0].toLowerCase();
+      colorName = colorHex;
+    }
+
+    const isTint = /оттенок|тонир|подтон|чуть темн|чуть светл|tint|wash/i.test(low);
+    const isMatte = /матов|matte/i.test(low);
+    const isGlossy = /глянц|лак|блестящ|gloss/i.test(low);
+    const isMetal = /металл|хром|латун|золот|сталь|metal|chrome|brass/i.test(low);
+
+    const roughness = isGlossy ? 0.18 : isMatte ? 0.85 : isMetal ? 0.28 : undefined;
+    const metalness = isMetal ? 0.78 : colorHex ? 0.04 : undefined;
+
+    if (colorHex) {
+      const colorMode = isTint ? ('tint' as const) : ('solid' as const);
+      return {
+        colorMode,
+        colorHex,
+        ...(roughness !== undefined ? { roughness } : {}),
+        ...(metalness !== undefined ? { metalness } : {}),
+        resetStyle: false,
+        requiresGeometryRegen: false,
+        summaryRu:
+          colorMode === 'solid'
+            ? `Сплошная окраска в ${colorName} (${colorHex})`
+            : `Тонировка в ${colorName} (${colorHex})`,
+      };
+    }
+
+    if (roughness !== undefined || metalness !== undefined) {
+      return {
+        colorMode: 'finish' as const,
+        ...(roughness !== undefined ? { roughness } : {}),
+        ...(metalness !== undefined ? { metalness } : {}),
+        resetStyle: false,
+        requiresGeometryRegen: false,
+        summaryRu: isGlossy
+          ? 'Глянцевая поверхность'
+          : isMatte
+            ? 'Матовая поверхность'
+            : 'Металлическая фактура',
+      };
+    }
+
+    return {
+      colorMode: 'none' as const,
+      resetStyle: false,
+      requiresGeometryRegen: true,
+      summaryRu: '',
+    };
+  };
+
+  app.post('/api/furniture3d/parse-refinement', async (req: Request, res: Response) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const title = typeof body.title === 'string' ? body.title.trim().slice(0, 120) : '';
+    const itemType = typeof body.type === 'string' ? body.type.trim() : '';
+    const specsText = typeof body.specsText === 'string' ? body.specsText.trim().slice(0, 1200) : '';
+    const feedbackText =
+      typeof body.feedbackText === 'string' ? body.feedbackText.trim().slice(0, 1000) : '';
+    const currentDims =
+      Array.isArray(body.currentDimensionsM) &&
+      body.currentDimensionsM.length === 3 &&
+      body.currentDimensionsM.every((n) => typeof n === 'number' && Number.isFinite(n))
+        ? (body.currentDimensionsM as [number, number, number])
+        : undefined;
+
+    if (!feedbackText) {
+      res.status(200).json({
+        colorMode: 'none',
+        resetStyle: true,
+        requiresGeometryRegen: false,
+        summaryRu: '',
+      });
+      return;
+    }
+
+    const apiKey = process.env.GEMINI_API_KEY?.trim();
+    if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+      res.status(200).json(heuristicParseGlbRefinement(feedbackText));
+      return;
+    }
+
+    try {
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+      });
+
+      const prompt = [
+        'Ты — парсер текстовых правок для уже готовой 3D GLB-модели мебели в интерьере.',
+        `Предмет: ${title || 'мебель'} (категория: ${itemType || 'не указана'}).`,
+        specsText ? `Исходное описание: ${specsText}` : '',
+        currentDims
+          ? `Текущие габариты (Ш×В×Г, м): ${currentDims[0]} × ${currentDims[1]} × ${currentDims[2]}`
+          : '',
+        `Текст правки пользователя: "${feedbackText}"`,
+        '',
+        'Правила разбора:',
+        '1. colorMode:',
+        '   - "solid" — пользователь просит перекрасить/окрасить модель сплошным цветом, поменять цвет корпуса/предмета ("окрась сплошным цветом - красным", "сделай белым", "покрась в чёрный матовый", "цвет синий"). Всегда задавай точный HEX colorHex.',
+        '   - "tint" — пользователь просит слегка тонировать, затемнить/осветлить или добавить оттенок с сохранением исходной фактуры дерева/ткани.',
+        '   - "finish" — пользователь меняет только матовость/глянец/металличность без смены цвета.',
+        '   - "none" — цвет и фактура не меняются, либо пользователь просит вернуть исходный цвет с фото (тогда resetStyle = true).',
+        '2. roughness (0.08..0.98) и metalness (0.0..0.95): указывай только если уместно (матовый ≈ 0.84, полуматовый/обычный ≈ 0.56, глянец ≈ 0.18, металл metalness ≈ 0.78). Если не указаны — передавай -1.',
+        '3. widthM, heightM, depthM: указывай > 0 ТОЛЬКО если пользователь в тексте правки явно просит изменить габариты (например "ширина 140 см", "высота 80", "сделай в 1.5 раза шире"). Если габариты не меняются — передавай 0.',
+        '4. requiresGeometryRegen: true ТОЛЬКО если пользователь просит изменить физическую форму, конструкцию или добавить/убрать детали (ножки, ящики, полки, форму столешницы). Если просит ТОЛЬКО цвет, оттенок, фактуру (матовый/глянец/металл) или общие размеры — обязательно false!',
+        '5. summaryRu: короткое описание применённой правки на русском (до 100 символов), например "Сплошная окраска в красный (#c62828)".',
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      const response = await ai.models.generateContent({
+        model: GEMINI_CATALOG_MODEL,
+        contents: prompt,
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              colorMode: {
+                type: Type.STRING,
+                enum: ['none', 'solid', 'tint', 'finish'],
+              },
+              colorHex: { type: Type.STRING },
+              roughness: { type: Type.NUMBER },
+              metalness: { type: Type.NUMBER },
+              widthM: { type: Type.NUMBER },
+              heightM: { type: Type.NUMBER },
+              depthM: { type: Type.NUMBER },
+              resetStyle: { type: Type.BOOLEAN },
+              requiresGeometryRegen: { type: Type.BOOLEAN },
+              summaryRu: { type: Type.STRING },
+            },
+            required: ['colorMode', 'resetStyle', 'requiresGeometryRegen', 'summaryRu'],
+          },
+        },
+      });
+
+      const rawText = (response.text ?? '').trim();
+      const parsed = JSON.parse(rawText) as Record<string, unknown>;
+
+      const rawMode = typeof parsed.colorMode === 'string' ? parsed.colorMode : 'none';
+      const colorMode =
+        rawMode === 'solid' || rawMode === 'tint' || rawMode === 'finish' ? rawMode : 'none';
+      const rawHex = typeof parsed.colorHex === 'string' ? parsed.colorHex.trim() : '';
+      const colorHex = HEX_COLOR_REGEX.test(rawHex) ? rawHex.toLowerCase() : undefined;
+      const roughness =
+        typeof parsed.roughness === 'number' &&
+        Number.isFinite(parsed.roughness) &&
+        parsed.roughness >= 0.05 &&
+        parsed.roughness <= 1.0
+          ? Number(parsed.roughness.toFixed(3))
+          : undefined;
+      const metalness =
+        typeof parsed.metalness === 'number' &&
+        Number.isFinite(parsed.metalness) &&
+        parsed.metalness >= 0 &&
+        parsed.metalness <= 1.0
+          ? Number(parsed.metalness.toFixed(3))
+          : undefined;
+
+      const w =
+        typeof parsed.widthM === 'number' && Number.isFinite(parsed.widthM) && parsed.widthM >= 0.05 && parsed.widthM <= 6.0
+          ? Number(parsed.widthM.toFixed(3))
+          : 0;
+      const h =
+        typeof parsed.heightM === 'number' && Number.isFinite(parsed.heightM) && parsed.heightM >= 0.04 && parsed.heightM <= 3.5
+          ? Number(parsed.heightM.toFixed(3))
+          : 0;
+      const d =
+        typeof parsed.depthM === 'number' && Number.isFinite(parsed.depthM) && parsed.depthM >= 0.04 && parsed.depthM <= 5.0
+          ? Number(parsed.depthM.toFixed(3))
+          : 0;
+
+      let dimensionsM: [number, number, number] | undefined;
+      if (w > 0 || h > 0 || d > 0) {
+        dimensionsM = [
+          w > 0 ? w : (currentDims?.[0] ?? 1.0),
+          h > 0 ? h : (currentDims?.[1] ?? 0.75),
+          d > 0 ? d : (currentDims?.[2] ?? 0.6),
+        ];
+      }
+
+      const validMode =
+        (colorMode === 'solid' || colorMode === 'tint') && !colorHex ? 'none' : colorMode;
+
+      res.status(200).json({
+        colorMode: validMode,
+        ...(colorHex && (validMode === 'solid' || validMode === 'tint') ? { colorHex } : {}),
+        ...(roughness !== undefined ? { roughness } : {}),
+        ...(metalness !== undefined ? { metalness } : {}),
+        ...(dimensionsM ? { dimensionsM } : {}),
+        resetStyle: Boolean(parsed.resetStyle),
+        requiresGeometryRegen: Boolean(parsed.requiresGeometryRegen),
+        summaryRu:
+          typeof parsed.summaryRu === 'string'
+            ? parsed.summaryRu.replace(/[\r\n\t]+/g, ' ').trim().slice(0, 110)
+            : '',
+      });
+    } catch (err) {
+      console.warn('[furniture3d/parse-refinement] Gemini fallback:', err);
+      res.status(200).json(heuristicParseGlbRefinement(feedbackText));
+    }
+  });
+
+  app.post('/api/furniture3d/generate', async (req: Request, res: Response) => {
+    const cfg = getFurniture3DConfig();
+    if (!cfg) {
+      res.status(503).json({
+        error:
+          'Furniture 3D API не настроен. Укажите FURNITURE_3D_API_URL и FURNITURE_3D_API_TOKEN в Settings → Secrets.',
+      });
+      return;
+    }
+    if (!cfg.token) {
+      res.status(401).json({
+        error: 'Серверный токен FURNITURE_3D_API_TOKEN не задан. Добавьте его в Settings → Secrets.',
+      });
+      return;
+    }
+
+    const validated = validateFurniture3DGenerateRequest(req.body);
+    if (!validated.ok) {
+      res.status(validated.status).json({ error: validated.error });
+      return;
+    }
+
+    const outcome = await executeUpstreamFurniture3DGenerate(cfg, validated.serialized);
+    if (!outcome.ok) {
+      if (outcome.retryAfterHeader) {
+        res.setHeader('Retry-After', outcome.retryAfterHeader);
+      }
+      res.status(outcome.status).json({
+        error: outcome.error,
+        ...(outcome.retryAfterSec !== undefined ? { retryAfterSec: outcome.retryAfterSec } : {}),
+      });
+      return;
+    }
+
+    res.status(200).json(outcome.result);
   });
 
   app.post('/api/furniture3d/models/:modelId/yaw', async (req: Request, res: Response) => {

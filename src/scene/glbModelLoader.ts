@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { ObjectVariantSpec } from './objectCatalog';
+import { GlbStyleOverride, ObjectVariantSpec } from './objectCatalog';
 import { getSlotPlacement } from './variantModels';
 import { isLikelyStaticHosting, resolveGlbModelUrls } from '../state/customCatalog';
 
@@ -77,27 +77,103 @@ export function disposeGlbModelGroup(group: THREE.Object3D): void {
   });
 }
 
-function calibrateGlbMaterial(mat: THREE.Material): void {
+function calibrateGlbMaterial(mat: THREE.Material, glbStyle?: GlbStyleOverride): void {
   if (
     mat instanceof THREE.MeshStandardMaterial ||
     mat instanceof THREE.MeshPhysicalMaterial
   ) {
+    if (glbStyle) {
+      if (glbStyle.colorMode === 'solid' && glbStyle.colorHex) {
+        if (mat.map) {
+          mat.map.dispose();
+          mat.map = null;
+        }
+        if (mat.emissiveMap) {
+          mat.emissiveMap.dispose();
+          mat.emissiveMap = null;
+        }
+        mat.vertexColors = false;
+        mat.color.set(glbStyle.colorHex);
+        mat.roughness =
+          typeof glbStyle.roughness === 'number' ? glbStyle.roughness : 0.56;
+        mat.metalness =
+          typeof glbStyle.metalness === 'number' ? glbStyle.metalness : 0.04;
+        if (mat.roughnessMap) {
+          mat.roughnessMap.dispose();
+          mat.roughnessMap = null;
+        }
+        if (mat.metalnessMap) {
+          mat.metalnessMap.dispose();
+          mat.metalnessMap = null;
+        }
+        mat.needsUpdate = true;
+      } else if (glbStyle.colorMode === 'tint' && glbStyle.colorHex) {
+        mat.color.set(glbStyle.colorHex);
+        if (typeof glbStyle.roughness === 'number') {
+          mat.roughness = glbStyle.roughness;
+        }
+        if (typeof glbStyle.metalness === 'number') {
+          mat.metalness = glbStyle.metalness;
+        }
+        mat.needsUpdate = true;
+      } else if (glbStyle.colorMode === 'finish') {
+        if (typeof glbStyle.roughness === 'number') {
+          mat.roughness = glbStyle.roughness;
+          if (mat.roughnessMap) {
+            mat.roughnessMap.dispose();
+            mat.roughnessMap = null;
+          }
+        }
+        if (typeof glbStyle.metalness === 'number') {
+          mat.metalness = glbStyle.metalness;
+          if (mat.metalnessMap) {
+            mat.metalnessMap.dispose();
+            mat.metalnessMap = null;
+          }
+        }
+        mat.needsUpdate = true;
+      }
+    }
+
     const isMetallic = mat.metalness >= 0.45;
     mat.envMapIntensity = isMetallic
       ? Math.min(mat.envMapIntensity, 0.85)
       : Math.min(mat.envMapIntensity, 0.36);
 
-    if (!isMetallic && !mat.roughnessMap && mat.roughness < 0.45) {
+    if (!glbStyle && !isMetallic && !mat.roughnessMap && mat.roughness < 0.45) {
       mat.roughness = 0.58;
     }
     if (mat.map) {
       mat.map.colorSpace = THREE.SRGBColorSpace;
       mat.map.anisotropy = Math.max(mat.map.anisotropy || 1, 4);
     }
+  } else if (
+    glbStyle &&
+    glbStyle.colorHex &&
+    (mat instanceof THREE.MeshBasicMaterial ||
+      mat instanceof THREE.MeshLambertMaterial ||
+      mat instanceof THREE.MeshPhongMaterial)
+  ) {
+    if (glbStyle.colorMode === 'solid') {
+      if (mat.map) {
+        mat.map.dispose();
+        mat.map = null;
+      }
+      mat.vertexColors = false;
+      mat.color.set(glbStyle.colorHex);
+      mat.needsUpdate = true;
+    } else if (glbStyle.colorMode === 'tint') {
+      mat.color.set(glbStyle.colorHex);
+      mat.needsUpdate = true;
+    }
   }
 }
 
-function prepareLoadedGlbScene(sceneRoot: THREE.Object3D): THREE.Box3 {
+function prepareLoadedGlbScene(
+  sceneRoot: THREE.Object3D,
+  glbStyle?: GlbStyleOverride,
+  targetDimensionsM?: [number, number, number]
+): THREE.Box3 {
   sceneRoot.updateMatrixWorld(true);
   sceneRoot.traverse((child) => {
     if ((child as THREE.Mesh).isMesh) {
@@ -105,14 +181,46 @@ function prepareLoadedGlbScene(sceneRoot: THREE.Object3D): THREE.Box3 {
       mesh.castShadow = true;
       mesh.receiveShadow = true;
       if (Array.isArray(mesh.material)) {
-        mesh.material.forEach(calibrateGlbMaterial);
+        mesh.material.forEach((m) => calibrateGlbMaterial(m, glbStyle));
       } else if (mesh.material) {
-        calibrateGlbMaterial(mesh.material);
+        calibrateGlbMaterial(mesh.material, glbStyle);
       }
     }
   });
 
-  const box = new THREE.Box3().setFromObject(sceneRoot);
+  let box = new THREE.Box3().setFromObject(sceneRoot);
+  if (targetDimensionsM && !box.isEmpty()) {
+    const size = new THREE.Vector3();
+    box.getSize(size);
+    const [tw, th, td] = targetDimensionsM;
+    const validRaw = size.x > 0.02 && size.y > 0.02 && size.z > 0.02;
+    const diffRatio = validRaw
+      ? Math.max(
+          Math.abs(size.x - tw) / Math.max(tw, 0.05),
+          Math.abs(size.y - th) / Math.max(th, 0.05),
+          Math.abs(size.z - td) / Math.max(td, 0.05)
+        )
+      : 0;
+    if (validRaw && diffRatio > 0.03) {
+      sceneRoot.scale.set(
+        sceneRoot.scale.x * (tw / size.x),
+        sceneRoot.scale.y * (th / size.y),
+        sceneRoot.scale.z * (td / size.z)
+      );
+      sceneRoot.updateMatrixWorld(true);
+      box = new THREE.Box3().setFromObject(sceneRoot);
+      const center = new THREE.Vector3();
+      box.getCenter(center);
+      sceneRoot.position.set(
+        sceneRoot.position.x - center.x,
+        sceneRoot.position.y - box.min.y,
+        sceneRoot.position.z - center.z
+      );
+      sceneRoot.updateMatrixWorld(true);
+      box = new THREE.Box3().setFromObject(sceneRoot);
+    }
+  }
+
   return box;
 }
 
@@ -139,7 +247,7 @@ async function loadRawGlbScene(spec: ObjectVariantSpec): Promise<{
     try {
       const gltf = await gltfLoader.loadAsync(url);
       const sceneRoot = gltf.scene || new THREE.Group();
-      const localBox = prepareLoadedGlbScene(sceneRoot);
+      const localBox = prepareLoadedGlbScene(sceneRoot, spec.glbStyle, spec.dimensionsM);
       return { sceneRoot, localBox };
     } catch (err) {
       lastErr = err;

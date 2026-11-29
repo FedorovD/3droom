@@ -95,7 +95,7 @@ export function buildBathroomScene(
   const mats = createMaterialLibrary(anisotropy, isSoftwareGl);
 
   // =========================================================================
-  // 1. FULL APARTMENT SHELL (59.75 m² — White Plastered Walls & Concrete Screed Floor)
+  // 1. DEMO FLOORPLAN SHELL (White Plastered Walls & Floor)
   // =========================================================================
   const apartmentShell = buildApartmentShell(mats, anisotropy, onAssetLoaded);
   scene.add(apartmentShell.group);
@@ -656,7 +656,7 @@ export function buildBathroomScene(
   const setLightingMode = (mode: LightingMode) => {
     const bg = scene.background as THREE.Color;
     if (mode === 'daylight') {
-      // Natural 5200K Brest afternoon sun + crisp daylight sky bounce (overhead lamps off/neutral)
+      // Natural 5200K afternoon sun + crisp daylight sky bounce (overhead lamps off/neutral)
       hemiLight.color.setHex(0xd9e7f5);
       hemiLight.groundColor.setHex(0x726a62);
       hemiLight.intensity = 0.62;

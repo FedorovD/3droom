@@ -73,7 +73,7 @@
         },
         "spec": {
           "type": "object",
-          "description": "Analyzed PBR palette, dimensionsM [W,H,D], procedural shape/parts, and optional Furniture 3D GLB asset metadata (modelId, modelUrl, triangleCount, fileSizeBytes, generationTimeSec, yawFixDeg)."
+          "description": "Analyzed PBR palette, dimensionsM [W,H,D], procedural shape/parts, and optional Furniture 3D GLB asset metadata (modelId, modelUrl, triangleCount, fileSizeBytes, generationTimeSec, yawFixDeg, glbStyle)."
         },
         "errorMessage": {
           "type": "string",

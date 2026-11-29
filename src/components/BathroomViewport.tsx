@@ -4,7 +4,6 @@ import {
   ArrowUp,
   Box,
   Check,
-  Loader2,
   Move,
   Plus,
   RefreshCw,
@@ -46,7 +45,6 @@ import {
   getVariantById,
   getVariantsForType,
   getVariantThumbnail,
-  GlbYawFixDeg,
   VariantShapeSpec,
 } from '../scene/objectCatalog';
 import {
@@ -102,10 +100,6 @@ interface BathroomViewportProps {
   onMoveObject: (id: string, offset: [number, number, number]) => void;
   onRotateObject: (id: string, rotYDeg: number) => void;
   onReplaceObject: (id: string, variantId: string | null) => void;
-  onRotateGlbYaw: (variantId: string, yawFixDeg: GlbYawFixDeg) => Promise<string | null>;
-  glbYawBusyId: string | null;
-  glbActionError: string;
-  onDismissGlbActionError: () => void;
   onDeleteObject: (id: string) => void;
   onResetObject: (id: string) => void;
   captureCameraRef?: MutableRefObject<(() => PersistedCameraState) | null>;
@@ -239,10 +233,6 @@ export function BathroomViewport({
   onMoveObject,
   onRotateObject,
   onReplaceObject,
-  onRotateGlbYaw,
-  glbYawBusyId,
-  glbActionError,
-  onDismissGlbActionError,
   onDeleteObject,
   onResetObject,
   captureCameraRef,
@@ -3509,16 +3499,13 @@ export function BathroomViewport({
         </span>
       </div>
 
-      {/* Non-blocking GLB Load / Yaw Error Notice */}
-      {(glbLoadError || glbActionError) && (
+      {/* Non-blocking GLB Load Error Notice */}
+      {glbLoadError && (
         <div className="fixed top-12 left-3 z-30 flex max-w-md items-center gap-2 border border-[#c47c7c]/45 bg-[#261919]/95 px-3 py-1.5 text-[11px] text-[#f2c8c8] shadow-xl sm:top-14 sm:left-5">
-          <span className="min-w-0 flex-1 leading-snug">{glbActionError || glbLoadError}</span>
+          <span className="min-w-0 flex-1 leading-snug">{glbLoadError}</span>
           <button
             type="button"
-            onClick={() => {
-              setGlbLoadError('');
-              onDismissGlbActionError();
-            }}
+            onClick={() => setGlbLoadError('')}
             className="shrink-0 text-[#f2c8c8]/70 hover:text-white"
             aria-label="Скрыть уведомление"
           >
@@ -3650,13 +3637,13 @@ export function BathroomViewport({
               </button>
             </div>
 
-            {/* GLB Model Info & Zero-Inference Facade Yaw Controls */}
+            {/* Compact GLB Model Info */}
             {!isSelectedScaleAvatar && activeVariantSpec?.modelId && (
               <div className="border-t border-white/10 bg-[#141715] px-2.5 py-1.5">
-                <div className="mb-1 flex flex-wrap items-center justify-between gap-2 text-[9.5px] text-[#9eb2a4]">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[9.5px] text-[#9eb2a4]">
                   <span className="flex items-center gap-1 font-semibold tracking-wide text-[#b5d6be] uppercase">
                     <Box className="h-3 w-3" />
-                    <span>GLB · Фасад</span>
+                    <span>GLB</span>
                   </span>
                   <span className="font-mono-nums text-[#8d9d92]">
                     {[
@@ -3675,37 +3662,6 @@ export function BathroomViewport({
                       .filter(Boolean)
                       .join(' · ')}
                   </span>
-                </div>
-                <div className="flex items-center gap-1">
-                  {(
-                    [
-                      [0, 'Фасад вперёд'],
-                      [90, '90°'],
-                      [180, '180°'],
-                      [-90, '−90°'],
-                    ] as Array<[GlbYawFixDeg, string]>
-                  ).map(([deg, label]) => {
-                    const currentYaw = activeVariantSpec.yawFixDeg ?? 0;
-                    const isActive = currentYaw === deg;
-                    const isBusy = glbYawBusyId === activeVariantSpec.id;
-                    return (
-                      <button
-                        key={deg}
-                        type="button"
-                        disabled={Boolean(glbYawBusyId)}
-                        onClick={() => void onRotateGlbYaw(activeVariantSpec.id, deg)}
-                        className={`flex items-center gap-1 border px-1.5 py-0.5 text-[10px] font-medium transition-colors disabled:opacity-50 ${
-                          isActive
-                            ? 'border-[#89a692] bg-[#26362b] text-white'
-                            : 'border-white/10 bg-[#1d211f] text-[#c7cfc9] hover:border-[#7a9181] hover:text-white'
-                        }`}
-                        title="Повернуть базовую ориентацию фасада GLB на сервере (без повторной генерации)"
-                      >
-                        {isBusy && isActive && <Loader2 className="h-2.5 w-2.5 animate-spin" />}
-                        <span>{label}</span>
-                      </button>
-                    );
-                  })}
                 </div>
               </div>
             )}

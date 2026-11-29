@@ -321,6 +321,16 @@ service cloud.firestore {
         );
     }
 
+    function isValidGlbStyle(st) {
+      return st is map
+        && st.keys().hasAll(['colorMode'])
+        && st.keys().hasOnly(['colorMode', 'colorHex', 'roughness', 'metalness'])
+        && st.colorMode in ['solid', 'tint', 'finish']
+        && (!('colorHex' in st) || isValidHexColor(st.colorHex))
+        && (!('roughness' in st) || isFiniteBounds(st.roughness, 0.05, 1.0))
+        && (!('metalness' in st) || isFiniteBounds(st.metalness, 0.0, 1.0));
+    }
+
     function isValidCatalogSpec(spec) {
       return spec is map
         && spec.keys().hasAll([
@@ -349,6 +359,7 @@ service cloud.firestore {
           'fileSizeBytes',
           'generationTimeSec',
           'yawFixDeg',
+          'glbStyle',
           'subtitle'
         ])
         && isValidHexColor(spec.primaryHex)
@@ -382,7 +393,8 @@ service cloud.firestore {
         && (!('triangleCount' in spec) || isFiniteBounds(spec.triangleCount, 0, 2000000))
         && (!('fileSizeBytes' in spec) || isFiniteBounds(spec.fileSizeBytes, 0, 150000000))
         && (!('generationTimeSec' in spec) || isFiniteBounds(spec.generationTimeSec, 0, 3600))
-        && (!('yawFixDeg' in spec) || spec.yawFixDeg in [-90, 0, 90, 180]);
+        && (!('yawFixDeg' in spec) || spec.yawFixDeg in [-90, 0, 90, 180])
+        && (!('glbStyle' in spec) || isValidGlbStyle(spec.glbStyle));
     }
 
     function isValidCustomCatalogItem(data) {

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import brestStreetViewUrl from '../assets/images/brest_south_panorama.jpg';
+import southStreetViewUrl from '../assets/images/south_street_panorama.jpg';
 import { APT, LightingMode } from './dimensions';
 import { MaterialLibrary } from './textures';
 
@@ -590,7 +590,7 @@ export function buildSouthFacade(
   balconyGroup.name = 'ExteriorBalcony';
 
   const streetBackdropGroup = new THREE.Group();
-  streetBackdropGroup.name = 'BrestStreetViewBackdrop';
+  streetBackdropGroup.name = 'SouthStreetViewBackdrop';
 
   const texturesToDispose: THREE.Texture[] = [];
   const materialsToDispose: THREE.Material[] = [];
@@ -1120,9 +1120,8 @@ export function buildSouthFacade(
   balconyGroup.add(outerInst, coreInst);
 
   // =========================================================================
-  // 7. CURVED 3RD-FLOOR PANORAMIC STREET-VIEW BACKDROP (Real photo from balcony)
-  //    Concave BackSide cylinder arc matching the real 3200x1196 balcony panorama
-  //    (Brest City Emergency Hospital across ul. Lenina, pink corner building & street)
+  // 7. CURVED PANORAMIC STREET-VIEW BACKDROP (South balcony vista)
+  //    Concave BackSide cylinder arc matching the 3200x1196 panoramic backdrop
   // =========================================================================
   const vistaRadius = 25.0;
   const vistaArcRad = (146 * Math.PI) / 180;
@@ -1139,8 +1138,7 @@ export function buildSouthFacade(
     -vistaArcRad * 0.5,
     vistaArcRad
   );
-  // Flip U horizontally for BackSide inner-arc viewing so street & landmarks are never mirrored
-  // (left when looking South = ul. Lenina East, center = Hospital, right = pink building / Lenin Sq)
+  // Flip U horizontally for BackSide inner-arc viewing so street vista is never mirrored
   const vistaUv = vistaGeo.attributes.uv;
   for (let i = 0; i < vistaUv.count; i++) {
     vistaUv.setX(i, 1 - vistaUv.getX(i));
@@ -1209,12 +1207,12 @@ export function buildSouthFacade(
         loadStreetPanorama(false);
       }
     };
-    img.src = brestStreetViewUrl;
+    img.src = southStreetViewUrl;
   };
   loadStreetPanorama(true);
 
   const vistaMesh = new THREE.Mesh(vistaGeo, streetMat);
-  // Center curvature around Living Room/Balcony hub; 3rd-floor horizon aligns with eye level
+  // Center curvature around Living Room/Balcony hub so horizon aligns with eye level
   vistaMesh.position.set(5.6, 1.15, 6.2);
   vistaMesh.frustumCulled = false;
   streetBackdropGroup.add(vistaMesh);

@@ -10,6 +10,7 @@ import {
   MessageSquareText,
   Plus,
   RefreshCw,
+  RotateCcw,
   Trash2,
   X,
 } from 'lucide-react';
@@ -17,7 +18,6 @@ import {
   EDITABLE_TYPE_META,
   EDITABLE_TYPE_ORDER,
   EditableObjectType,
-  GlbYawFixDeg,
 } from '../scene/objectCatalog';
 import {
   checkFurniture3DHealth,
@@ -29,8 +29,8 @@ import {
   Furniture3DHealthStatus,
   generateFurniture3DItem,
   generateThumbnailFromDataUrl,
-  rotateFurniture3DModelYaw,
   syncCustomCatalogItem,
+  updateCustomCatalogItem,
 } from '../state/customCatalog';
 
 export interface TargetSceneObjectInfo {
@@ -59,12 +59,6 @@ interface DraftPhoto {
 
 type GenerationEngine = 'glb' | 'gemini';
 
-const YAW_OPTIONS: Array<[GlbYawFixDeg, string]> = [
-  [0, 'Фасад вперёд'],
-  [90, '90°'],
-  [180, '180°'],
-  [-90, '−90°'],
-];
 
 function formatFileSizeRu(bytes: number): string {
   if (bytes >= 1_048_576) {
@@ -76,6 +70,214 @@ function formatFileSizeRu(bytes: number): string {
 function formatDimensionsCm(dims: [number, number, number]): string {
   const [w, h, d] = dims;
   return `${Math.round(w * 100)}×${Math.round(d * 100)}×${Math.round(h * 100)} см`;
+}
+
+const HEX_COLOR_RE = /^#[0-9a-f]{6}$/i;
+
+type ColorSlotTarget =
+  | { kind: 'glb' }
+  | { kind: 'channel'; channel: 'primary' | 'secondary' | 'metal' | 'glass' }
+  | { kind: 'partIndices'; indices: number[] };
+
+interface EditableColorSlot {
+  id: string;
+  label: string;
+  hex: string;
+  target: ColorSlotTarget;
+}
+
+function normalizeColorHex(hex: string | undefined, fallback = '#cfc7ba'): string {
+  const trimmed = (hex ?? '').trim();
+  return HEX_COLOR_RE.test(trimmed) ? trimmed.toLowerCase() : fallback;
+}
+
+/**
+ * Computes the real color slots actually rendered on the 3D model so every swatch
+ * matches the visible 3D mesh and can be edited live via colorpicker.
+ */
+function getModelColorSlots(spec: CustomCatalogSpec): EditableColorSlot[] {
+  if (spec.modelId) {
+    const activeHex = normalizeColorHex(spec.glbStyle?.colorHex ?? spec.primaryHex);
+    const label =
+      spec.glbStyle?.colorMode === 'solid'
+        ? 'Сплошной цвет GLB'
+        : spec.glbStyle?.colorMode === 'tint'
+          ? 'Тонировка GLB'
+          : 'Цвет GLB (текстура фото — кликните для перекраски)';
+    return [
+      {
+        id: 'glb_main',
+        label,
+        hex: activeHex,
+        target: { kind: 'glb' },
+      },
+    ];
+  }
+
+  // Gemini procedural model with explicit custom parts
+  if (spec.parts && spec.parts.length > 0) {
+    const slots: EditableColorSlot[] = [];
+    const usesPrimary = spec.parts.some((p) => p.mat === 'primary' && !p.colorHex);
+    const usesSecondary = spec.parts.some((p) => p.mat === 'secondary' && !p.colorHex);
+    const usesMetal = spec.parts.some((p) => p.mat === 'metal' && !p.colorHex);
+    const usesGlass = spec.parts.some((p) => p.mat === 'glass' && !p.colorHex);
+
+    if (usesPrimary) {
+      slots.push({
+        id: 'ch_primary',
+        label: 'Основной цвет',
+        hex: normalizeColorHex(spec.primaryHex),
+        target: { kind: 'channel', channel: 'primary' },
+      });
+    }
+    if (usesSecondary) {
+      slots.push({
+        id: 'ch_secondary',
+        label: 'Второй цвет',
+        hex: normalizeColorHex(spec.secondaryHex),
+        target: { kind: 'channel', channel: 'secondary' },
+      });
+    }
+    if (usesMetal) {
+      slots.push({
+        id: 'ch_metal',
+        label: 'Металл / фурнитура',
+        hex: normalizeColorHex(spec.metalHex, '#333638'),
+        target: { kind: 'channel', channel: 'metal' },
+      });
+    }
+    if (usesGlass) {
+      slots.push({
+        id: 'ch_glass',
+        label: 'Стекло',
+        hex: normalizeColorHex(spec.glassTintHex, '#9eb8b3'),
+        target: { kind: 'channel', channel: 'glass' },
+      });
+    }
+
+    // Group parts that have explicit per-part colorHex values
+    const byHex = new Map<string, number[]>();
+    spec.parts.forEach((p, idx) => {
+      if (p.colorHex && HEX_COLOR_RE.test(p.colorHex)) {
+        const key = p.colorHex.toLowerCase();
+        const list = byHex.get(key);
+        if (list) list.push(idx);
+        else byHex.set(key, [idx]);
+      }
+    });
+
+    let groupNum = 1;
+    for (const [hex, indices] of byHex.entries()) {
+      if (slots.length >= 6) break;
+      slots.push({
+        id: `part_grp_${indices[0]}`,
+        label: `Цвет детали ${groupNum}`,
+        hex,
+        target: { kind: 'partIndices', indices },
+      });
+      groupNum += 1;
+    }
+
+    if (slots.length > 0) return slots;
+  }
+
+  // Standard architectural procedural Gemini model
+  const slots: EditableColorSlot[] = [
+    {
+      id: 'ch_primary',
+      label: 'Основной цвет',
+      hex: normalizeColorHex(spec.primaryHex),
+      target: { kind: 'channel', channel: 'primary' },
+    },
+    {
+      id: 'ch_secondary',
+      label: 'Второй цвет / отделка',
+      hex: normalizeColorHex(spec.secondaryHex),
+      target: { kind: 'channel', channel: 'secondary' },
+    },
+    {
+      id: 'ch_metal',
+      label: 'Металл / фурнитура',
+      hex: normalizeColorHex(spec.metalHex, '#333638'),
+      target: { kind: 'channel', channel: 'metal' },
+    },
+  ];
+  if (spec.glassTintHex && HEX_COLOR_RE.test(spec.glassTintHex)) {
+    slots.push({
+      id: 'ch_glass',
+      label: 'Стекло',
+      hex: spec.glassTintHex.toLowerCase(),
+      target: { kind: 'channel', channel: 'glass' },
+    });
+  }
+  return slots;
+}
+
+function applyModelColorEdit(
+  item: CustomCatalogItem,
+  target: ColorSlotTarget,
+  rawHex: string
+): CustomCatalogItem {
+  if (!item.spec || !HEX_COLOR_RE.test(rawHex)) return item;
+  const nextHex = rawHex.toLowerCase();
+  const prevSpec = item.spec;
+
+  if (target.kind === 'glb') {
+    const mode = prevSpec.glbStyle?.colorMode === 'tint' ? 'tint' : 'solid';
+    return {
+      ...item,
+      spec: {
+        ...prevSpec,
+        glbStyle: {
+          ...prevSpec.glbStyle,
+          colorMode: mode,
+          colorHex: nextHex,
+        },
+      },
+      updatedAt: Date.now(),
+    };
+  }
+
+  if (target.kind === 'channel') {
+    const nextSpec: CustomCatalogSpec = { ...prevSpec };
+    if (target.channel === 'primary') nextSpec.primaryHex = nextHex;
+    else if (target.channel === 'secondary') nextSpec.secondaryHex = nextHex;
+    else if (target.channel === 'metal') nextSpec.metalHex = nextHex;
+    else if (target.channel === 'glass') nextSpec.glassTintHex = nextHex;
+    return {
+      ...item,
+      spec: nextSpec,
+      updatedAt: Date.now(),
+    };
+  }
+
+  if (target.kind === 'partIndices' && prevSpec.parts) {
+    const idxSet = new Set(target.indices);
+    const nextParts = prevSpec.parts.map((part, idx) =>
+      idxSet.has(idx) ? { ...part, colorHex: nextHex } : part
+    );
+    return {
+      ...item,
+      spec: {
+        ...prevSpec,
+        parts: nextParts,
+      },
+      updatedAt: Date.now(),
+    };
+  }
+
+  return item;
+}
+
+function resetGlbColorOverride(item: CustomCatalogItem): CustomCatalogItem {
+  if (!item.spec?.glbStyle) return item;
+  const { glbStyle: _removed, ...restSpec } = item.spec;
+  void _removed;
+  return {
+    ...item,
+    spec: restSpec,
+    updatedAt: Date.now(),
+  };
 }
 
 const SILHOUETTE_LABELS_RU: Record<string, string> = {
@@ -210,7 +412,6 @@ export function CatalogManagerModal({
   const [syncingAllEngine, setSyncingAllEngine] = useState<GenerationEngine | null>(null);
   const [syncingItemId, setSyncingItemId] = useState<string | null>(null);
   const [generatingGlbItemId, setGeneratingGlbItemId] = useState<string | null>(null);
-  const [rotatingYawItemId, setRotatingYawItemId] = useState<string | null>(null);
   const [cardPreferredIdx, setCardPreferredIdx] = useState<Record<string, number | undefined>>({});
   const [retryCountdownSec, setRetryCountdownSec] = useState<number>(0);
   const [syncProgress, setSyncProgress] = useState('');
@@ -226,6 +427,108 @@ export function CatalogManagerModal({
   const [healthChecking, setHealthChecking] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const latestItemsRef = useRef<CustomCatalogItem[]>(items);
+  latestItemsRef.current = items;
+  const colorSaveTimersRef = useRef<Map<string, number>>(new Map());
+  const colorSceneTimersRef = useRef<Map<string, number>>(new Map());
+  const [draftSwatchColors, setDraftSwatchColors] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    const saveTimers = colorSaveTimersRef.current;
+    const sceneTimers = colorSceneTimersRef.current;
+    return () => {
+      for (const id of saveTimers.values()) window.clearTimeout(id);
+      for (const id of sceneTimers.values()) window.clearTimeout(id);
+      saveTimers.clear();
+      sceneTimers.clear();
+    };
+  }, []);
+
+  const handleColorSlotChange = useCallback(
+    (itemId: string, slotId: string, target: ColorSlotTarget, nextHex: string) => {
+      if (!HEX_COLOR_RE.test(nextHex)) return;
+      const cleanHex = nextHex.toLowerCase();
+      const draftKey = `${itemId}:${slotId}`;
+      setDraftSwatchColors((prev) => ({ ...prev, [draftKey]: cleanHex }));
+
+      const commitSceneUpdate = () => {
+        const curList = latestItemsRef.current;
+        const currentItem = curList.find((it) => it.id === itemId);
+        if (!currentItem || !currentItem.spec) return;
+        const updated = applyModelColorEdit(currentItem, target, cleanHex);
+        const nextList = curList.map((it) => (it.id === itemId ? updated : it));
+        latestItemsRef.current = nextList;
+        onItemsChange(nextList);
+        setDraftSwatchColors((prev) => {
+          if (!(draftKey in prev)) return prev;
+          const next = { ...prev };
+          delete next[draftKey];
+          return next;
+        });
+      };
+
+      // Procedural Gemini meshes update synchronously; async GLB reloads are lightly debounced during drag
+      if (target.kind === 'glb') {
+        const prevSceneTimer = colorSceneTimersRef.current.get(itemId);
+        if (prevSceneTimer !== undefined) window.clearTimeout(prevSceneTimer);
+        const sceneTimerId = window.setTimeout(() => {
+          colorSceneTimersRef.current.delete(itemId);
+          commitSceneUpdate();
+        }, 120);
+        colorSceneTimersRef.current.set(itemId, sceneTimerId);
+      } else {
+        commitSceneUpdate();
+      }
+
+      const prevTimer = colorSaveTimersRef.current.get(itemId);
+      if (prevTimer !== undefined) {
+        window.clearTimeout(prevTimer);
+      }
+      const timerId = window.setTimeout(() => {
+        colorSaveTimersRef.current.delete(itemId);
+        const latestToSave = latestItemsRef.current.find((it) => it.id === itemId);
+        if (latestToSave) {
+          void updateCustomCatalogItem(latestToSave).catch(() => {});
+        }
+      }, 320);
+      colorSaveTimersRef.current.set(itemId, timerId);
+    },
+    [onItemsChange]
+  );
+
+  const handleResetGlbColor = useCallback(
+    (itemId: string) => {
+      const curList = latestItemsRef.current;
+      const currentItem = curList.find((it) => it.id === itemId);
+      if (!currentItem || !currentItem.spec?.glbStyle) return;
+
+      const prevSceneTimer = colorSceneTimersRef.current.get(itemId);
+      if (prevSceneTimer !== undefined) {
+        window.clearTimeout(prevSceneTimer);
+        colorSceneTimersRef.current.delete(itemId);
+      }
+      setDraftSwatchColors((prev) => {
+        const draftKey = `${itemId}:glb_main`;
+        if (!(draftKey in prev)) return prev;
+        const next = { ...prev };
+        delete next[draftKey];
+        return next;
+      });
+
+      const updated = resetGlbColorOverride(currentItem);
+      const nextList = curList.map((it) => (it.id === itemId ? updated : it));
+      latestItemsRef.current = nextList;
+      onItemsChange(nextList);
+
+      const prevTimer = colorSaveTimersRef.current.get(itemId);
+      if (prevTimer !== undefined) {
+        window.clearTimeout(prevTimer);
+        colorSaveTimersRef.current.delete(itemId);
+      }
+      void updateCustomCatalogItem(updated).catch(() => {});
+    },
+    [onItemsChange]
+  );
 
   const refreshHealth = useCallback(async () => {
     setHealthChecking(true);
@@ -282,8 +585,7 @@ export function CatalogManagerModal({
   const anyBusy =
     Boolean(syncingAllEngine) ||
     Boolean(syncingItemId) ||
-    Boolean(generatingGlbItemId) ||
-    Boolean(rotatingYawItemId);
+    Boolean(generatingGlbItemId);
 
   const countByType = useMemo(() => {
     const counts = new Map<EditableObjectType, number>();
@@ -432,11 +734,19 @@ export function CatalogManagerModal({
     target: CustomCatalogItem,
     currentList: CustomCatalogItem[],
     preferredIdxOverride?: number | null,
-    autoReplaceTarget?: TargetSceneObjectInfo | null
+    autoReplaceTarget?: TargetSceneObjectInfo | null,
+    feedbackOverride?: string,
+    regenOpts?: { regenerate?: boolean; forceMeshRegen?: boolean }
   ) => {
     setGeneratingGlbItemId(target.id);
+    const hasFeedback = Boolean(feedbackOverride?.trim());
+    const isRegen = Boolean(regenOpts?.regenerate);
     setSyncProgress(
-      `Генерация 3D (GLB): ${target.title}… Первый запрос может занять больше времени из-за загрузки весов.`
+      hasFeedback
+        ? `Перегенерация 3D (GLB) с учётом правок: ${target.title}…`
+        : isRegen
+          ? `Перегенерация 3D (GLB) — новая вариация: ${target.title}…`
+          : `Генерация 3D (GLB): ${target.title}… Первый запрос может занять больше времени из-за загрузки весов.`
     );
     setSyncNotice(null);
     try {
@@ -444,11 +754,28 @@ export function CatalogManagerModal({
         ...(preferredIdxOverride !== undefined
           ? { preferredPhotoIndex: preferredIdxOverride }
           : {}),
+        ...(feedbackOverride !== undefined ? { feedbackText: feedbackOverride } : {}),
+        ...(regenOpts?.regenerate ? { regenerate: true } : {}),
+        ...(regenOpts?.forceMeshRegen ? { forceMeshRegen: true } : {}),
+        onProgress: (elapsedSec) => {
+          setSyncProgress(
+            hasFeedback
+              ? `Перегенерация 3D (GLB) с учётом правок: ${target.title} · ${elapsedSec} с…`
+              : isRegen
+                ? `Перегенерация 3D (GLB) — новая вариация: ${target.title} · ${elapsedSec} с…`
+                : `Генерация 3D (GLB): ${target.title} · ${elapsedSec} с…`
+          );
+        },
       });
       const nextList = currentList.map((it) => (it.id === result.item.id ? result.item : it));
       onItemsChange(nextList);
 
       if (result.ok && result.item.spec?.modelId) {
+        setRefiningItemId((cur) => (cur === target.id ? null : cur));
+        setRefinementDrafts((prev) => ({
+          ...prev,
+          [target.id]: result.item.refinementNotes ?? '',
+        }));
         const s = result.item.spec;
         const stats = [
           s.dimensionsM ? formatDimensionsCm(s.dimensionsM) : null,
@@ -468,9 +795,16 @@ export function CatalogManagerModal({
         ) {
           onReplaceSceneObject(autoReplaceTarget.id, result.item);
         } else {
+          const detailParts = [
+            result.appliedSummary ? result.appliedSummary : null,
+            stats || 'загружена',
+          ].filter(Boolean);
+          const geoSuffix = result.geometryNote ? ` ${result.geometryNote}` : '';
           setSyncNotice({
             kind: 'ok',
-            text: `GLB-модель «${result.item.title}» готова (${stats || 'загружена'}).`,
+            text: hasFeedback
+              ? `GLB-модель «${result.item.title}» обновлена (${detailParts.join(' · ')}).${geoSuffix}`
+              : `GLB-модель «${result.item.title}» готова (${stats || 'загружена'}).`,
           });
         }
       } else {
@@ -575,49 +909,24 @@ export function CatalogManagerModal({
     }
   };
 
-  const handleGenerateGlbExisting = async (item: CustomCatalogItem) => {
+  const handleGenerateGlbExisting = async (
+    item: CustomCatalogItem,
+    feedbackOverride?: string
+  ) => {
     if (anyBusy || deletingId || retryCountdownSec > 0) return;
     const hasOverride = Object.prototype.hasOwnProperty.call(cardPreferredIdx, item.id);
     const chosenIdx = hasOverride
       ? (cardPreferredIdx[item.id] ?? null)
       : (item.preferredPhotoIndex ?? null);
-    await runGlbGenerationForItem(item, items, chosenIdx, null);
-  };
-
-  const handleRotateItemYaw = async (item: CustomCatalogItem, yawFixDeg: GlbYawFixDeg) => {
-    if (anyBusy || deletingId || !item.spec?.modelId) return;
-    setRotatingYawItemId(item.id);
-    setSyncProgress(`Поворот фасада GLB (${yawFixDeg}°) для «${item.title}»…`);
-    setSyncNotice(null);
-    try {
-      const result = await rotateFurniture3DModelYaw(item, yawFixDeg);
-      if (result.ok) {
-        onItemsChange(items.map((it) => (it.id === result.item.id ? result.item : it)));
-        const dimsText = result.item.spec?.dimensionsM
-          ? ` · ${formatDimensionsCm(result.item.spec.dimensionsM)}`
-          : '';
-        setSyncNotice({
-          kind: 'ok',
-          text: `Ориентация «${result.item.title}» обновлена (${yawFixDeg}°${dimsText}). Модель перезагружается в сцене.`,
-        });
-      } else {
-        if (result.statusCode === 429 && result.retryAfterSec) {
-          setRetryCountdownSec(result.retryAfterSec);
-        }
-        setSyncNotice({
-          kind: 'error',
-          text: result.error || 'Не удалось повернуть GLB-модель.',
-        });
-      }
-    } catch {
-      setSyncNotice({
-        kind: 'error',
-        text: 'Не удалось сохранить новую ориентацию GLB-модели.',
-      });
-    } finally {
-      setRotatingYawItemId(null);
-      setSyncProgress('');
-    }
+    const isExistingGlb = Boolean(item.spec?.modelId);
+    const feedbackChanged =
+      feedbackOverride !== undefined &&
+      feedbackOverride.trim() !== (item.refinementNotes ?? '').trim();
+    await runGlbGenerationForItem(item, items, chosenIdx, null, feedbackOverride, {
+      regenerate: isExistingGlb,
+      // Clicking GLB / Перегенерировать without changing the style note launches a fresh Hunyuan variation
+      forceMeshRegen: isExistingGlb && !feedbackChanged,
+    });
   };
 
   const handleBatchGeneratePending = async (engine: GenerationEngine) => {
@@ -1170,8 +1479,8 @@ export function CatalogManagerModal({
               </div>
               <p className="mt-1 text-[10px] leading-snug text-[#848d87]">
                 {formEngine === 'glb'
-                  ? 'Локальный GPU-сервер: строит реальный 3D-меш GLB по фото и размерам.'
-                  : 'Облачный Gemini: собирает процедурную 3D-модель с возможностью текстовых правок.'}
+                  ? 'Локальный GPU-сервер: строит реальный 3D-меш GLB по фото, размерам и правкам.'
+                  : 'Облачный Gemini: собирает процедурную 3D-модель по фото, размерам и правкам.'}
               </p>
             </div>
 
@@ -1313,8 +1622,7 @@ export function CatalogManagerModal({
                         {grp.entries.map((item) => {
                           const isGeminiBusy = syncingItemId === item.id;
                           const isGlbBusy = generatingGlbItemId === item.id;
-                          const isYawBusy = rotatingYawItemId === item.id;
-                          const isBusy = isGeminiBusy || isGlbBusy || isYawBusy;
+                          const isBusy = isGeminiBusy || isGlbBusy;
                           const isDeleting = deletingId === item.id;
                           const isRefining = refiningItemId === item.id;
                           const draftNote =
@@ -1413,11 +1721,6 @@ export function CatalogManagerModal({
                                           <Loader2 className="h-2.5 w-2.5 animate-spin" />
                                           Генерация GLB…
                                         </span>
-                                      ) : isYawBusy ? (
-                                        <span className="flex items-center gap-1 text-[10px] font-semibold text-[#c0e4ca]">
-                                          <Loader2 className="h-2.5 w-2.5 animate-spin" />
-                                          Поворот GLB…
-                                        </span>
                                       ) : isGeminiBusy ? (
                                         <span className="flex items-center gap-1 text-[10px] font-semibold text-[#b8d4ea]">
                                           <Loader2 className="h-2.5 w-2.5 animate-spin" />
@@ -1489,28 +1792,6 @@ export function CatalogManagerModal({
                                           </span>
                                         )}
                                       </div>
-
-                                      <div className="flex flex-wrap items-center gap-1">
-                                        {YAW_OPTIONS.map(([deg, label]) => {
-                                          const activeYaw = (item.spec?.yawFixDeg ?? 0) === deg;
-                                          return (
-                                            <button
-                                              key={deg}
-                                              type="button"
-                                              disabled={anyBusy || isDeleting}
-                                              onClick={() => void handleRotateItemYaw(item, deg)}
-                                              className={`border px-1.5 py-0.5 text-[9.5px] font-medium transition-colors disabled:opacity-45 ${
-                                                activeYaw
-                                                  ? 'border-[#89a692] bg-[#26372c] text-white'
-                                                  : 'border-white/10 bg-[#1e2220] text-[#bac4bd] hover:border-[#7a9181] hover:text-white'
-                                              }`}
-                                              title="Повернуть фасад GLB на сервере без повторной генерации"
-                                            >
-                                              {label}
-                                            </button>
-                                          );
-                                        })}
-                                      </div>
                                     </div>
                                   )}
 
@@ -1518,22 +1799,47 @@ export function CatalogManagerModal({
                                   <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
                                     {item.spec ? (
                                       <div className="flex min-w-0 items-center gap-2">
-                                        <div
-                                          className="flex h-3.5 w-11 shrink-0 overflow-hidden border border-white/20"
-                                          title={`Палитра 3D: ${item.spec.primaryHex} / ${item.spec.secondaryHex} / ${item.spec.metalHex}`}
-                                        >
-                                          <span
-                                            className="flex-1"
-                                            style={{ backgroundColor: item.spec.primaryHex }}
-                                          />
-                                          <span
-                                            className="flex-1"
-                                            style={{ backgroundColor: item.spec.secondaryHex }}
-                                          />
-                                          <span
-                                            className="flex-1"
-                                            style={{ backgroundColor: item.spec.metalHex }}
-                                          />
+                                        <div className="flex shrink-0 items-center gap-1">
+                                          {getModelColorSlots(item.spec).map((slot) => {
+                                            const liveHex =
+                                              draftSwatchColors[`${item.id}:${slot.id}`] ?? slot.hex;
+                                            return (
+                                              <label
+                                                key={slot.id}
+                                                className="relative h-[18px] w-[18px] shrink-0 cursor-pointer border border-white/25 transition-transform hover:scale-105 hover:border-white/80 focus-within:border-white"
+                                                style={{ backgroundColor: liveHex }}
+                                                title={`${slot.label}: ${liveHex.toUpperCase()} — кликните, чтобы изменить цвет`}
+                                              >
+                                                <input
+                                                  type="color"
+                                                  value={liveHex}
+                                                  disabled={anyBusy || isDeleting}
+                                                  onChange={(e) =>
+                                                    handleColorSlotChange(
+                                                      item.id,
+                                                      slot.id,
+                                                      slot.target,
+                                                      e.target.value
+                                                    )
+                                                  }
+                                                  aria-label={`${slot.label} (${item.title})`}
+                                                  className="absolute inset-0 h-full w-full cursor-pointer opacity-0 disabled:cursor-not-allowed"
+                                                />
+                                              </label>
+                                            );
+                                          })}
+                                          {item.spec.modelId && item.spec.glbStyle?.colorHex && (
+                                            <button
+                                              type="button"
+                                              onClick={() => handleResetGlbColor(item.id)}
+                                              disabled={anyBusy || isDeleting}
+                                              className="flex h-[18px] w-[18px] shrink-0 items-center justify-center border border-white/15 bg-[#1e2220] text-[#b4c2b8] transition-colors hover:border-white/45 hover:text-white disabled:opacity-45"
+                                              title="Сбросить цвет и вернуть исходную текстуру с фото"
+                                              aria-label={`Сбросить цвет GLB для ${item.title}`}
+                                            >
+                                              <RotateCcw className="h-2.5 w-2.5" />
+                                            </button>
+                                          )}
                                         </div>
                                         {!item.spec.modelId && item.spec.dimensionsM && (
                                           <span className="font-mono-nums shrink-0 border border-white/10 bg-[#202422] px-1.5 py-0.5 text-[9.5px] text-[#bfd1c4]">
@@ -1579,7 +1885,12 @@ export function CatalogManagerModal({
                                       )}
                                       <button
                                         type="button"
-                                        onClick={() => void handleGenerateGlbExisting(item)}
+                                        onClick={() =>
+                                          void handleGenerateGlbExisting(
+                                            item,
+                                            isRefining ? draftNote : undefined
+                                          )
+                                        }
                                         disabled={anyBusy || isDeleting || retryCountdownSec > 0}
                                         className={`flex items-center gap-1 whitespace-nowrap border px-2 py-1 text-[10px] font-semibold transition-colors disabled:opacity-45 ${
                                           hasGlb
@@ -1601,7 +1912,12 @@ export function CatalogManagerModal({
                                       </button>
                                       <button
                                         type="button"
-                                        onClick={() => void handleResyncSingle(item)}
+                                        onClick={() =>
+                                          void handleResyncSingle(
+                                            item,
+                                            isRefining ? draftNote : undefined
+                                          )
+                                        }
                                         disabled={anyBusy || isDeleting}
                                         className={`flex items-center gap-1 whitespace-nowrap border px-2 py-1 text-[10px] font-semibold transition-colors disabled:opacity-45 ${
                                           item.status === 'synced' && !hasGlb
@@ -1630,7 +1946,7 @@ export function CatalogManagerModal({
                                             ? 'border-[#7c94a8] bg-[#22303b] text-white'
                                             : 'border-white/10 bg-[#1e2220] text-[#aebcb2] hover:border-white/25 hover:text-white'
                                         }`}
-                                        title="Написать текстовые правки для перегенерации в Gemini"
+                                        title="Написать текстовые правки для перегенерации (GLB или Gemini)"
                                       >
                                         <MessageSquareText className="h-2.5 w-2.5" />
                                         <span>Правка</span>
@@ -1662,7 +1978,7 @@ export function CatalogManagerModal({
                                       htmlFor={`refine-note-${item.id}`}
                                       className="text-[10.5px] font-medium text-[#d5e0d8]"
                                     >
-                                      Текстовые правки для Gemini (что изменить в модели)
+                                      Текстовые правки (что изменить в модели — для GLB и Gemini)
                                     </label>
                                     {shapeSummary && (
                                       <span className="text-[9.5px] text-[#829187]">
@@ -1686,16 +2002,20 @@ export function CatalogManagerModal({
                                     onKeyDown={(e) => {
                                       if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
                                         e.preventDefault();
-                                        void handleResyncSingle(item, draftNote);
+                                        if (hasGlb && retryCountdownSec === 0) {
+                                          void handleGenerateGlbExisting(item, draftNote);
+                                        } else {
+                                          void handleResyncSingle(item, draftNote);
+                                        }
                                       }
                                     }}
-                                    placeholder="Например: добавь круглое чёрное окно барабана и панель управления; или сделай стекло только в верхней половине, корпус светлый шалфей…"
+                                    placeholder="Например: добавь круглое чёрное окно барабана и панель управления; сделай 4 ровные ножки, цвет оливковый; или стекло только в верхней половине…"
                                     className="w-full resize-y border border-white/15 bg-[#1b201e] px-2.5 py-2 text-[11.5px] leading-relaxed text-[#f0efec] placeholder-[#727874] outline-none focus:border-[#7c94a8]"
                                   />
 
                                   <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
                                     <span className="text-[9.5px] text-[#7c847f]">
-                                      Текстовые правки применяются в Gemini · Ctrl+Enter
+                                      GLB: цвет, фактура и размеры применяются сразу · Gemini: полная форма · Ctrl+Enter ({hasGlb ? 'GLB' : 'Gemini'})
                                     </span>
 
                                     <div className="flex flex-wrap items-center gap-1.5">
@@ -1724,7 +2044,7 @@ export function CatalogManagerModal({
                                       </button>
                                       <button
                                         type="button"
-                                        onClick={() => void handleGenerateGlbExisting(item)}
+                                        onClick={() => void handleGenerateGlbExisting(item, draftNote)}
                                         disabled={anyBusy || isDeleting || retryCountdownSec > 0}
                                         className="flex items-center gap-1.5 whitespace-nowrap border border-[#89a692]/70 bg-[#223127] px-2.5 py-1 text-[10.5px] font-semibold text-[#e6f4ea] transition-colors hover:bg-[#2d4134] disabled:opacity-45"
                                       >
@@ -1733,7 +2053,13 @@ export function CatalogManagerModal({
                                         ) : (
                                           <Box className="h-3 w-3" />
                                         )}
-                                        <span>{isGlbBusy ? 'GLB…' : 'Сгенерировать GLB'}</span>
+                                        <span>
+                                          {isGlbBusy
+                                            ? 'Генерация GLB…'
+                                            : hasGlb
+                                              ? 'Перегенерировать (GLB)'
+                                              : 'Сгенерировать (GLB)'}
+                                        </span>
                                       </button>
                                       <button
                                         type="button"

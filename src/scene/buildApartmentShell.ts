@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import brestBedroomPanoramaUrl from '../assets/images/brest_west_panorama.jpg';
+import westStreetPanoramaUrl from '../assets/images/west_street_panorama.jpg';
 import { buildArchedMetalPartition } from './archPartition';
 import { buildApartmentFurniture } from './buildApartmentFurniture';
 import { buildSouthFacade } from './buildSouthFacade';
@@ -1537,17 +1537,15 @@ export function buildApartmentShell(
     }
   };
 
-  // Authentic Exterior South Facade + Classic Wrought-Iron Balcony + Pigeon + Brest Street View Backdrop
+  // Exterior South Facade + Wrought-Iron Balcony + South Street View Backdrop
   const southFacade = buildSouthFacade(mats, anisotropy, onAssetLoaded);
   const balconyGroup = southFacade.balconyGroup;
   const streetBackdropGroup = southFacade.streetBackdropGroup;
   group.add(balconyGroup, streetBackdropGroup);
 
-  // Curved 3rd-floor West Panorama Backdrop outside the two Bedroom windows (real photo from left window):
-  // Left side (-X/+Z) shows ul. Lenina & pink corner building, center frames the tree & Lenin Square,
-  // and right side (-X/-Z, right window) frames the white twin-tower Church of the Exaltation of the Holy Cross.
+  // Curved West Panorama Backdrop outside the two Bedroom windows:
   const westBackdropGroup = new THREE.Group();
-  westBackdropGroup.name = 'BrestBedroomWestPanorama';
+  westBackdropGroup.name = 'WestWindowPanorama';
 
   const westRadius = 22.0;
   const westArcRad = (126 * Math.PI) / 180;
@@ -1564,8 +1562,7 @@ export function buildApartmentShell(
     -Math.PI / 2 - westArcRad * 0.5,
     westArcRad
   );
-  // Flip U for BackSide inner-arc viewing so right window (-Z) shows the Church (image right)
-  // and left window (+Z) shows ul. Lenina & Lenin Square (image left) unmirrored
+  // Flip U for BackSide inner-arc viewing so the exterior panorama is unmirrored
   const westUv = westVistaGeo.attributes.uv;
   for (let i = 0; i < westUv.count; i++) {
     westUv.setX(i, 1 - westUv.getX(i));
@@ -1631,7 +1628,7 @@ export function buildApartmentShell(
         loadWestPanorama(false);
       }
     };
-    img.src = brestBedroomPanoramaUrl;
+    img.src = westStreetPanoramaUrl;
   };
   loadWestPanorama(true);
 
@@ -2765,7 +2762,7 @@ export function buildApartmentShell(
       }
     }
 
-    // Show the 3rd-floor Brest ul. Lenina 36 street view whenever looking outward through the South
+    // Show the South street panorama whenever looking outward through the South
     // windows or standing on the balcony (cameraPos.z < 10.05 automatically hides it in the far
     // exterior Balcony facade preset at z = 12.5 and in Top Plan / far cutaway overviews).
     nextBackdrop =

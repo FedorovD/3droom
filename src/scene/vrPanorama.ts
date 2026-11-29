@@ -64,7 +64,7 @@ export const VR_VIEWPOINTS: VrViewpoint[] = [
     label: 'Балкон',
     x: 4.85,
     z: APT.Z2 + APT.EXT_T + APT.BALC_DEPTH * 0.5,
-    initialYaw: Math.PI, // Facing South toward ul. Lenina panorama
+    initialYaw: Math.PI, // Facing South toward exterior panorama
   },
 ];
 

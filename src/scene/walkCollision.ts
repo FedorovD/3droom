@@ -60,7 +60,7 @@ export const WALK_COLLIDERS: ColliderBox[] = [
   // South exterior wall split around the operable balcony door leaf (clear opening X = 5.33 .. 6.06)
   { x0: -ET, x1: APT.BALC_DOOR_X0 + 0.31, z0: APT.Z2, z1: APT.Z2 + ET },
   { x0: APT.BALC_DOOR_X1 - 0.06, x1: APT.X7 + ET, z0: APT.Z2, z1: APT.Z2 + ET },
-  // Exterior 3rd-floor balcony wrought-iron railing bounds (walkable X = 3.32 .. 6.38, Z = 7.41 .. 8.56)
+  // Exterior balcony wrought-iron railing bounds (walkable X = 3.32 .. 6.38, Z = 7.41 .. 8.56)
   { x0: APT.WIN_LIV_X0 - 0.34, x1: APT.WIN_LIV_X0 - 0.25, z0: APT.Z2 + ET, z1: APT.Z2 + ET + APT.BALC_DEPTH },
   { x0: APT.BALC_DOOR_X1 + 0.23, x1: APT.BALC_DOOR_X1 + 0.32, z0: APT.Z2 + ET, z1: APT.Z2 + ET + APT.BALC_DEPTH },
   { x0: APT.WIN_LIV_X0 - 0.34, x1: APT.BALC_DOOR_X1 + 0.32, z0: APT.Z2 + ET + APT.BALC_DEPTH - 0.05, z1: APT.Z2 + ET + APT.BALC_DEPTH + 0.1 },
@@ -172,7 +172,7 @@ export function isInsideApartment(x: number, z: number): boolean {
   if (x >= APT.X_HALL_W + 0.1 && x <= APT.X_VEST_E - 0.1 && z >= APT.Z0 + 0.1 && z <= APT.Z1) {
     return true;
   }
-  // 3rd-floor walkable exterior balcony
+  // Walkable exterior balcony
   if (
     x >= APT.WIN_LIV_X0 - 0.2 &&
     x <= APT.BALC_DOOR_X1 + 0.2 &&
