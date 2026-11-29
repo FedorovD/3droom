@@ -9,8 +9,13 @@ import {
 } from 'firebase/firestore/lite';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import {
+  CustomPartAxis,
+  CustomPartKind,
+  CustomPartMaterial,
+  CustomPartSpec,
   EDITABLE_TYPE_ORDER,
   EditableObjectType,
+  GlbYawFixDeg,
   ObjectVariantSpec,
   VariantBayKind,
   VariantGlassFrameStyle,
@@ -82,8 +87,23 @@ const ALLOWED_BAY_KINDS = new Set<string>([
   'open_top_door',
 ]);
 const ALLOWED_GLASS_FRAME_STYLES = new Set<string>(['body', 'metal', 'secondary']);
+const ALLOWED_PART_KINDS = new Set<string>(['box', 'cylinder', 'torus', 'sphere', 'capsule']);
+const ALLOWED_PART_AXES = new Set<string>(['x', 'y', 'z']);
+const ALLOWED_PART_MATERIALS = new Set<string>([
+  'primary',
+  'secondary',
+  'metal',
+  'glass',
+  'emissive',
+  'dark',
+]);
 const SAFE_DATA_IMAGE_REGEX = /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/;
 const HEX_REGEX = /^#[0-9a-fA-F]{6}$/;
+const MODEL_ID_REGEX = /^[a-zA-Z0-9._-]{1,120}$/;
+const SAFE_MODEL_URL_REGEX =
+  /^(?:\/models\/[a-zA-Z0-9._-]+\.glb|\/api\/furniture3d\/models\/[a-zA-Z0-9._-]+\.glb|https?:\/\/[a-zA-Z0-9._:/%-]+\.glb)$/;
+const ALLOWED_YAW_FIX = new Set<number>([-90, 0, 90, 180]);
+export const FURNITURE_3D_MAX_JSON_BYTES = 15_000_000;
 
 export type CustomCatalogStatus = 'pending' | 'synced' | 'error';
 
@@ -97,7 +117,88 @@ export interface CustomCatalogSpec {
   glassTintHex?: string;
   dimensionsM?: [number, number, number];
   shape?: VariantShapeSpec;
+  parts?: CustomPartSpec[];
+  modelId?: string;
+  modelUrl?: string;
+  triangleCount?: number;
+  fileSizeBytes?: number;
+  generationTimeSec?: number;
+  yawFixDeg?: GlbYawFixDeg;
   subtitle: string;
+}
+
+export interface Furniture3DHealthStatus {
+  configured: boolean;
+  ok: boolean;
+  gpu?: string;
+  vramFreeMb?: number;
+  backend?: string;
+  busy: boolean;
+  hasToken?: boolean;
+  error?: string;
+}
+
+export interface Furniture3DGenerateResult {
+  item: CustomCatalogItem;
+  ok: boolean;
+  error?: string;
+  statusCode?: number;
+  retryAfterSec?: number;
+}
+
+function sanitizeCatalogParts(raw: unknown): CustomPartSpec[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const result: CustomPartSpec[] = [];
+  for (const entry of raw) {
+    if (result.length >= 32) break;
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const p = entry as Record<string, unknown>;
+    if (typeof p.kind !== 'string' || !ALLOWED_PART_KINDS.has(p.kind)) continue;
+    if (typeof p.mat !== 'string' || !ALLOWED_PART_MATERIALS.has(p.mat)) continue;
+    if (
+      typeof p.x !== 'number' ||
+      typeof p.y !== 'number' ||
+      typeof p.z !== 'number' ||
+      typeof p.sx !== 'number' ||
+      typeof p.sy !== 'number' ||
+      typeof p.sz !== 'number' ||
+      !Number.isFinite(p.x) ||
+      !Number.isFinite(p.y) ||
+      !Number.isFinite(p.z) ||
+      !Number.isFinite(p.sx) ||
+      !Number.isFinite(p.sy) ||
+      !Number.isFinite(p.sz)
+    ) {
+      continue;
+    }
+    const clean: CustomPartSpec = {
+      kind: p.kind as CustomPartKind,
+      x: Number(Math.max(-0.75, Math.min(0.75, p.x)).toFixed(3)),
+      y: Number(Math.max(-0.1, Math.min(1.25, p.y)).toFixed(3)),
+      z: Number(Math.max(-0.75, Math.min(0.75, p.z)).toFixed(3)),
+      sx: Number(Math.max(0.005, Math.min(1.35, p.sx)).toFixed(3)),
+      sy: Number(Math.max(0.005, Math.min(1.35, p.sy)).toFixed(3)),
+      sz: Number(Math.max(0.005, Math.min(1.35, p.sz)).toFixed(3)),
+      mat: p.mat as CustomPartMaterial,
+    };
+    if (typeof p.axis === 'string' && ALLOWED_PART_AXES.has(p.axis)) {
+      clean.axis = p.axis as CustomPartAxis;
+    }
+    if (typeof p.colorHex === 'string' && HEX_REGEX.test(p.colorHex.trim())) {
+      clean.colorHex = p.colorHex.trim().toLowerCase();
+    }
+    if (typeof p.rotX === 'number' && Number.isFinite(p.rotX) && Math.abs(p.rotX) >= 0.5) {
+      clean.rotX = Number(Math.max(-180, Math.min(180, p.rotX)).toFixed(1));
+    }
+    if (typeof p.rotY === 'number' && Number.isFinite(p.rotY) && Math.abs(p.rotY) >= 0.5) {
+      clean.rotY = Number(Math.max(-180, Math.min(180, p.rotY)).toFixed(1));
+    }
+    if (typeof p.rotZ === 'number' && Number.isFinite(p.rotZ) && Math.abs(p.rotZ) >= 0.5) {
+      clean.rotZ = Number(Math.max(-180, Math.min(180, p.rotZ)).toFixed(1));
+    }
+    result.push(clean);
+  }
+  return result.length > 0 ? result : undefined;
 }
 
 export interface CustomCatalogItem {
@@ -107,6 +208,8 @@ export interface CustomCatalogItem {
   specsText: string;
   photos: string[];
   thumbnailUrl: string;
+  /** Optional 0-based index of the user-selected frontal reference photo */
+  preferredPhotoIndex?: number;
   status: CustomCatalogStatus;
   spec?: CustomCatalogSpec;
   errorMessage?: string;
@@ -327,6 +430,41 @@ function sanitizeFirestoreItem(raw: Record<string, unknown>): CustomCatalogItem 
         }
       }
 
+      const parts = sanitizeCatalogParts(s.parts);
+      const modelId =
+        typeof s.modelId === 'string' && MODEL_ID_REGEX.test(s.modelId.trim())
+          ? s.modelId.trim()
+          : undefined;
+      const modelUrl =
+        typeof s.modelUrl === 'string' && SAFE_MODEL_URL_REGEX.test(s.modelUrl.trim())
+          ? s.modelUrl.trim()
+          : undefined;
+      const triangleCount =
+        typeof s.triangleCount === 'number' &&
+        Number.isFinite(s.triangleCount) &&
+        s.triangleCount >= 0 &&
+        s.triangleCount <= 2_000_000
+          ? Math.round(s.triangleCount)
+          : undefined;
+      const fileSizeBytes =
+        typeof s.fileSizeBytes === 'number' &&
+        Number.isFinite(s.fileSizeBytes) &&
+        s.fileSizeBytes >= 0 &&
+        s.fileSizeBytes <= 150_000_000
+          ? Math.round(s.fileSizeBytes)
+          : undefined;
+      const generationTimeSec =
+        typeof s.generationTimeSec === 'number' &&
+        Number.isFinite(s.generationTimeSec) &&
+        s.generationTimeSec >= 0 &&
+        s.generationTimeSec <= 3600
+          ? Number(s.generationTimeSec.toFixed(2))
+          : undefined;
+      const yawFixDeg =
+        typeof s.yawFixDeg === 'number' && ALLOWED_YAW_FIX.has(s.yawFixDeg)
+          ? (s.yawFixDeg as GlbYawFixDeg)
+          : undefined;
+
       spec = {
         primaryHex: s.primaryHex,
         secondaryHex: s.secondaryHex,
@@ -337,6 +475,13 @@ function sanitizeFirestoreItem(raw: Record<string, unknown>): CustomCatalogItem 
         ...(glassTintHex ? { glassTintHex } : {}),
         ...(dims ? { dimensionsM: dims } : {}),
         ...(shape ? { shape } : {}),
+        ...(parts ? { parts } : {}),
+        ...(modelId ? { modelId } : {}),
+        ...(modelUrl ? { modelUrl } : {}),
+        ...(triangleCount !== undefined ? { triangleCount } : {}),
+        ...(fileSizeBytes !== undefined ? { fileSizeBytes } : {}),
+        ...(generationTimeSec !== undefined ? { generationTimeSec } : {}),
+        ...(yawFixDeg !== undefined ? { yawFixDeg } : {}),
         subtitle: typeof s.subtitle === 'string' ? s.subtitle : '',
       };
     }
@@ -344,6 +489,13 @@ function sanitizeFirestoreItem(raw: Record<string, unknown>): CustomCatalogItem 
 
   const createdAt = typeof raw.createdAt === 'number' ? raw.createdAt : Date.now();
   const updatedAt = typeof raw.updatedAt === 'number' ? raw.updatedAt : createdAt;
+  const preferredPhotoIndex =
+    typeof raw.preferredPhotoIndex === 'number' &&
+    Number.isInteger(raw.preferredPhotoIndex) &&
+    raw.preferredPhotoIndex >= 0 &&
+    raw.preferredPhotoIndex < photos.length
+      ? raw.preferredPhotoIndex
+      : undefined;
   const errorMessage =
     typeof raw.errorMessage === 'string' && raw.errorMessage.trim()
       ? raw.errorMessage.trim()
@@ -360,6 +512,7 @@ function sanitizeFirestoreItem(raw: Record<string, unknown>): CustomCatalogItem 
     specsText,
     photos,
     thumbnailUrl,
+    ...(preferredPhotoIndex !== undefined ? { preferredPhotoIndex } : {}),
     status,
     ...(spec ? { spec } : {}),
     ...(errorMessage ? { errorMessage } : {}),
@@ -432,7 +585,53 @@ function buildFirestorePayload(item: CustomCatalogItem): Record<string, unknown>
         ...(upperSectionRatio !== undefined ? { upperSectionRatio } : {}),
       };
     }
+    const cleanParts = sanitizeCatalogParts(item.spec.parts);
+    if (cleanParts && cleanParts.length > 0) {
+      cleanSpec.parts = cleanParts;
+    }
+    if (item.spec.modelId && MODEL_ID_REGEX.test(item.spec.modelId)) {
+      cleanSpec.modelId = item.spec.modelId;
+    }
+    if (item.spec.modelUrl && SAFE_MODEL_URL_REGEX.test(item.spec.modelUrl)) {
+      cleanSpec.modelUrl = item.spec.modelUrl;
+    }
+    if (
+      typeof item.spec.triangleCount === 'number' &&
+      Number.isFinite(item.spec.triangleCount) &&
+      item.spec.triangleCount >= 0 &&
+      item.spec.triangleCount <= 2_000_000
+    ) {
+      cleanSpec.triangleCount = Math.round(item.spec.triangleCount);
+    }
+    if (
+      typeof item.spec.fileSizeBytes === 'number' &&
+      Number.isFinite(item.spec.fileSizeBytes) &&
+      item.spec.fileSizeBytes >= 0 &&
+      item.spec.fileSizeBytes <= 150_000_000
+    ) {
+      cleanSpec.fileSizeBytes = Math.round(item.spec.fileSizeBytes);
+    }
+    if (
+      typeof item.spec.generationTimeSec === 'number' &&
+      Number.isFinite(item.spec.generationTimeSec) &&
+      item.spec.generationTimeSec >= 0 &&
+      item.spec.generationTimeSec <= 3600
+    ) {
+      cleanSpec.generationTimeSec = Number(item.spec.generationTimeSec.toFixed(2));
+    }
+    if (typeof item.spec.yawFixDeg === 'number' && ALLOWED_YAW_FIX.has(item.spec.yawFixDeg)) {
+      cleanSpec.yawFixDeg = item.spec.yawFixDeg;
+    }
     payload.spec = cleanSpec;
+  }
+
+  if (
+    typeof item.preferredPhotoIndex === 'number' &&
+    Number.isInteger(item.preferredPhotoIndex) &&
+    item.preferredPhotoIndex >= 0 &&
+    item.preferredPhotoIndex < item.photos.length
+  ) {
+    payload.preferredPhotoIndex = item.preferredPhotoIndex;
   }
 
   if (item.errorMessage) {
@@ -468,15 +667,26 @@ export async function createCustomCatalogItem(input: {
   specsText: string;
   photos: string[];
   thumbnailUrl: string;
+  preferredPhotoIndex?: number;
 }): Promise<CustomCatalogItem> {
   const now = Date.now();
+  const photos = input.photos.slice(0, 4);
+  const preferredPhotoIndex =
+    typeof input.preferredPhotoIndex === 'number' &&
+    Number.isInteger(input.preferredPhotoIndex) &&
+    input.preferredPhotoIndex >= 0 &&
+    input.preferredPhotoIndex < photos.length
+      ? input.preferredPhotoIndex
+      : undefined;
+
   const item: CustomCatalogItem = {
     id: generateCustomCatalogId(),
     type: input.type,
     title: input.title.trim().slice(0, 80),
     specsText: input.specsText.trim().slice(0, 1200),
-    photos: input.photos.slice(0, 4),
+    photos,
     thumbnailUrl: input.thumbnailUrl,
+    ...(preferredPhotoIndex !== undefined ? { preferredPhotoIndex } : {}),
     status: 'pending',
     createdAt: now,
     updatedAt: now,
@@ -527,7 +737,7 @@ export async function syncCustomCatalogItem(
     title: item.title,
     specsText: item.specsText,
     ...(effectiveFeedback ? { feedbackText: effectiveFeedback } : {}),
-    ...(item.spec ? { previousSpec: item.spec } : {}),
+    ...(item.spec && !item.spec.modelId ? { previousSpec: item.spec } : {}),
     photos: item.photos,
   });
 
@@ -591,6 +801,15 @@ export async function syncCustomCatalogItem(
     break;
   }
 
+  // Keep already-synced 3D model intact in scene if regeneration fails
+  if (item.status === 'synced' && item.spec) {
+    return {
+      ...item,
+      errorMessage: lastError.slice(0, 300),
+      refinementNotes: effectiveFeedback || item.refinementNotes,
+    };
+  }
+
   const failed: CustomCatalogItem = {
     ...item,
     status: 'error',
@@ -600,6 +819,417 @@ export async function syncCustomCatalogItem(
   };
   await updateCustomCatalogItem(failed).catch(() => {});
   return failed;
+}
+
+function loadImageFromDataUrl(dataUrl: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('Не удалось декодировать изображение.'));
+    img.src = dataUrl;
+  });
+}
+
+async function recompressDataUrl(dataUrl: string, maxSide: number, quality: number): Promise<string> {
+  const img = await loadImageFromDataUrl(dataUrl);
+  return renderContainedJpeg(img, maxSide, quality);
+}
+
+/**
+ * Resolves the GLB download URL for a catalog variant.
+ * Uses our server-side cached proxy (/api/furniture3d/models/{modelId}.glb) by default so
+ * browsers and Oculus WebXR never hit mixed-content or CORS errors.
+ */
+export function resolveGlbModelUrl(spec: { modelId?: string; modelUrl?: string }): string | null {
+  if (spec.modelId && MODEL_ID_REGEX.test(spec.modelId)) {
+    const publicApiBase =
+      typeof import.meta !== 'undefined' &&
+      import.meta.env &&
+      typeof import.meta.env.VITE_FURNITURE_3D_API_URL === 'string'
+        ? import.meta.env.VITE_FURNITURE_3D_API_URL.trim()
+        : '';
+    if (publicApiBase && spec.modelUrl) {
+      try {
+        return new URL(spec.modelUrl, publicApiBase).href;
+      } catch {
+        // Fallback to server proxy below
+      }
+    }
+    return `/api/furniture3d/models/${encodeURIComponent(spec.modelId)}.glb`;
+  }
+  if (spec.modelUrl && SAFE_MODEL_URL_REGEX.test(spec.modelUrl)) {
+    return spec.modelUrl;
+  }
+  return null;
+}
+
+/**
+ * Checks Furniture 3D API availability, GPU/VRAM info, and busy queue state via server proxy.
+ */
+export async function checkFurniture3DHealth(): Promise<Furniture3DHealthStatus> {
+  try {
+    const response = await fetch('/api/furniture3d/health', {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+    });
+    const data = (await response.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!response.ok || !data) {
+      return {
+        configured: false,
+        ok: false,
+        busy: false,
+        error: 'Не удалось проверить статус сервера Furniture 3D.',
+      };
+    }
+    return {
+      configured: Boolean(data.configured),
+      ok: Boolean(data.ok),
+      gpu: typeof data.gpu === 'string' ? data.gpu : undefined,
+      vramFreeMb: typeof data.vramFreeMb === 'number' ? data.vramFreeMb : undefined,
+      backend: typeof data.backend === 'string' ? data.backend : undefined,
+      busy: Boolean(data.busy),
+      hasToken: typeof data.hasToken === 'boolean' ? data.hasToken : undefined,
+      error: typeof data.error === 'string' ? data.error : undefined,
+    };
+  } catch {
+    return {
+      configured: false,
+      ok: false,
+      busy: false,
+      error: 'Нет связи с локальным сервером приложения.',
+    };
+  }
+}
+
+function defaultTextureKindForType(type: EditableObjectType): VariantTextureKind {
+  if (type === 'sofa' || type === 'bed' || type === 'chair' || type === 'rug' || type === 'textile') {
+    return 'fabric';
+  }
+  if (type === 'table' || type === 'storage' || type === 'partition') {
+    return 'wood';
+  }
+  if (type === 'decor') {
+    return 'stone';
+  }
+  if (type === 'art') {
+    return 'art_arch';
+  }
+  return 'matte';
+}
+
+function parseRetryAfterHeader(response: Response, bodyRetryAfter?: unknown): number | undefined {
+  if (typeof bodyRetryAfter === 'number' && Number.isFinite(bodyRetryAfter) && bodyRetryAfter > 0) {
+    return Math.ceil(bodyRetryAfter);
+  }
+  const hdr = response.headers.get('retry-after');
+  if (!hdr) return undefined;
+  const asNum = Number(hdr.trim());
+  if (Number.isFinite(asNum) && asNum > 0) return Math.ceil(asNum);
+  const asDate = Date.parse(hdr);
+  if (Number.isFinite(asDate)) {
+    const delta = Math.ceil((asDate - Date.now()) / 1000);
+    return delta > 0 ? delta : undefined;
+  }
+  return undefined;
+}
+
+/**
+ * Generates a GLB 3D model via the Furniture 3D API server proxy.
+ * - Reuses the item's stable ID (`itemId`) across regenerations.
+ * - Omits `preferredPhotoIndex` unless explicitly selected by the user.
+ * - Enforces the 15,000,000 byte serialized JSON limit client-side, downscaling photos if needed.
+ * - Never auto-retries after connection drops (upstream may still be processing).
+ * - Leaves any existing synced spec untouched on failure so the current 3D model stays visible.
+ */
+export async function generateFurniture3DItem(
+  item: CustomCatalogItem,
+  options?: {
+    preferredPhotoIndex?: number | null;
+    overrideItemId?: string;
+  }
+): Promise<Furniture3DGenerateResult> {
+  const effectivePreferredIndex =
+    options && 'preferredPhotoIndex' in options
+      ? options.preferredPhotoIndex === null || options.preferredPhotoIndex === undefined
+        ? undefined
+        : options.preferredPhotoIndex
+      : item.preferredPhotoIndex;
+
+  const validPreferredIndex =
+    typeof effectivePreferredIndex === 'number' &&
+    Number.isInteger(effectivePreferredIndex) &&
+    effectivePreferredIndex >= 0 &&
+    effectivePreferredIndex < item.photos.length
+      ? effectivePreferredIndex
+      : undefined;
+
+  const stableItemId = options?.overrideItemId?.trim() || item.id;
+
+  const encoder = new TextEncoder();
+  let workingPhotos = item.photos.slice(0, 4);
+
+  const buildPayloadString = (photosArr: string[]): string =>
+    JSON.stringify({
+      itemId: stableItemId,
+      type: item.type,
+      title: item.title,
+      specsText: item.specsText,
+      photos: photosArr,
+      ...(validPreferredIndex !== undefined ? { preferredPhotoIndex: validPreferredIndex } : {}),
+    });
+
+  let serialized = buildPayloadString(workingPhotos);
+  let byteLength = encoder.encode(serialized).length;
+
+  // Automatically downscale photos client-side if serialized JSON exceeds 15,000,000 bytes
+  if (byteLength > FURNITURE_3D_MAX_JSON_BYTES) {
+    const steps: Array<[number, number]> = [
+      [1024, 0.78],
+      [768, 0.7],
+      [576, 0.62],
+      [448, 0.55],
+    ];
+    for (const [maxSide, quality] of steps) {
+      try {
+        workingPhotos = await Promise.all(
+          workingPhotos.map((p) => recompressDataUrl(p, maxSide, quality))
+        );
+        serialized = buildPayloadString(workingPhotos);
+        byteLength = encoder.encode(serialized).length;
+        if (byteLength <= FURNITURE_3D_MAX_JSON_BYTES) break;
+      } catch {
+        break;
+      }
+    }
+  }
+
+  if (byteLength > FURNITURE_3D_MAX_JSON_BYTES) {
+    return {
+      item,
+      ok: false,
+      statusCode: 413,
+      error: 'Размер фотографий в запросе превышает лимит 15 МБ даже после сжатия. Уменьшите число фото.',
+    };
+  }
+
+  let response: Response;
+  try {
+    // Strictly single request — NEVER auto-retry on disconnect because the server may continue running
+    response = await fetch('/api/furniture3d/generate', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: serialized,
+    });
+  } catch {
+    return {
+      item,
+      ok: false,
+      error:
+        'Соединение прервано во время генерации. Повторная отправка не выполняется автоматически, так как сервер мог продолжить работу.',
+    };
+  }
+
+  const data = (await response.json().catch(() => null)) as Record<string, unknown> | null;
+  const retryAfterSec = parseRetryAfterHeader(response, data?.retryAfterSec);
+
+  if (!response.ok || !data || typeof data.modelId !== 'string') {
+    const serverMsg = typeof data?.error === 'string' ? data.error : '';
+    let error = serverMsg;
+    if (!error) {
+      if (response.status === 401) {
+        error = 'Ошибка авторизации Furniture 3D API (401). Проверьте серверный токен.';
+      } else if (response.status === 413) {
+        error = 'Запрос превышает лимит 15 МБ (413). Уменьшите фотографии.';
+      } else if (response.status === 422) {
+        error = 'Некорректные параметры генерации (422). Проверьте фото, тип и размеры.';
+      } else if (response.status === 429) {
+        error = retryAfterSec
+          ? `Очередь 3D-генерации заполнена (429). Повторите через ${retryAfterSec} сек.`
+          : 'Очередь 3D-генерации заполнена (429). Подождите немного и повторите.';
+      } else if (response.status === 503) {
+        error = 'Сервис 3D-генерации временно недоступен (503).';
+      } else {
+        error = `Ошибка генерации 3D-модели (HTTP ${response.status}).`;
+      }
+    }
+
+    // Keep any already-synced model intact in the scene on failure
+    if (item.status === 'synced' && item.spec) {
+      return {
+        item,
+        ok: false,
+        error,
+        statusCode: response.status,
+        retryAfterSec,
+      };
+    }
+
+    const failed: CustomCatalogItem = {
+      ...item,
+      preferredPhotoIndex: validPreferredIndex,
+      status: 'error',
+      errorMessage: error.slice(0, 300),
+      updatedAt: Date.now(),
+    };
+    await updateCustomCatalogItem(failed).catch(() => {});
+    return {
+      item: failed,
+      ok: false,
+      error,
+      statusCode: response.status,
+      retryAfterSec,
+    };
+  }
+
+  const prevSpec = item.spec;
+  const primaryHex =
+    typeof data.primaryHex === 'string' && HEX_REGEX.test(data.primaryHex)
+      ? data.primaryHex.toLowerCase()
+      : (prevSpec?.primaryHex ?? '#cfc7ba');
+  const secondaryHex =
+    typeof data.secondaryHex === 'string' && HEX_REGEX.test(data.secondaryHex)
+      ? data.secondaryHex.toLowerCase()
+      : (prevSpec?.secondaryHex ?? '#b5aa99');
+  const dims =
+    Array.isArray(data.dimensionsM) &&
+    data.dimensionsM.length === 3 &&
+    data.dimensionsM.every((n) => typeof n === 'number' && Number.isFinite(n))
+      ? ([data.dimensionsM[0], data.dimensionsM[1], data.dimensionsM[2]] as [number, number, number])
+      : prevSpec?.dimensionsM;
+  const subtitle =
+    typeof data.subtitle === 'string' && data.subtitle.trim()
+      ? data.subtitle.trim().slice(0, 115)
+      : dims
+        ? `${Math.round(dims[0] * 100)}×${Math.round(dims[2] * 100)}×${Math.round(dims[1] * 100)} см · GLB`
+        : (prevSpec?.subtitle ?? '3D-модель GLB');
+
+  const nextSpec: CustomCatalogSpec = {
+    primaryHex,
+    secondaryHex,
+    metalHex: prevSpec?.metalHex ?? '#333638',
+    roughness: prevSpec?.roughness ?? 0.65,
+    metalness: prevSpec?.metalness ?? 0.04,
+    textureKind: prevSpec?.textureKind ?? defaultTextureKindForType(item.type),
+    ...(prevSpec?.glassTintHex ? { glassTintHex: prevSpec.glassTintHex } : {}),
+    ...(dims ? { dimensionsM: dims } : {}),
+    ...(prevSpec?.shape ? { shape: prevSpec.shape } : {}),
+    ...(prevSpec?.parts ? { parts: prevSpec.parts } : {}),
+    modelId: data.modelId,
+    modelUrl:
+      typeof data.modelUrl === 'string' && data.modelUrl.trim()
+        ? data.modelUrl.trim()
+        : `/models/${encodeURIComponent(data.modelId)}.glb`,
+    ...(typeof data.triangleCount === 'number' ? { triangleCount: Math.round(data.triangleCount) } : {}),
+    ...(typeof data.fileSizeBytes === 'number' ? { fileSizeBytes: Math.round(data.fileSizeBytes) } : {}),
+    ...(typeof data.generationTimeSec === 'number'
+      ? { generationTimeSec: Number(data.generationTimeSec.toFixed(2)) }
+      : {}),
+    yawFixDeg: 0,
+    subtitle,
+  };
+
+  const synced: CustomCatalogItem = {
+    ...item,
+    preferredPhotoIndex: validPreferredIndex,
+    status: 'synced',
+    spec: nextSpec,
+    errorMessage: undefined,
+    updatedAt: Date.now(),
+  };
+
+  await updateCustomCatalogItem(synced);
+  return { item: synced, ok: true };
+}
+
+/**
+ * Applies a server-side zero-inference yaw rotation (0 / 90 / 180 / -90 deg) to an existing GLB model.
+ * Persists the returned new modelId, modelUrl, dimensionsM, and yawFixDeg into Firestore.
+ */
+export async function rotateFurniture3DModelYaw(
+  item: CustomCatalogItem,
+  yawFixDeg: GlbYawFixDeg
+): Promise<Furniture3DGenerateResult> {
+  const currentModelId = item.spec?.modelId;
+  if (!item.spec || !currentModelId) {
+    return {
+      item,
+      ok: false,
+      error: 'У этого предмета нет сгенерированной GLB-модели для поворота фасада.',
+    };
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(`/api/furniture3d/models/${encodeURIComponent(currentModelId)}/yaw`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({ yawFixDeg }),
+    });
+  } catch {
+    return {
+      item,
+      ok: false,
+      error: 'Не удалось связаться с 3D-сервером для поворота фасада.',
+    };
+  }
+
+  const data = (await response.json().catch(() => null)) as Record<string, unknown> | null;
+  const retryAfterSec = parseRetryAfterHeader(response, data?.retryAfterSec);
+
+  if (!response.ok || !data || typeof data.modelId !== 'string') {
+    const error =
+      typeof data?.error === 'string' && data.error
+        ? data.error
+        : `Не удалось повернуть GLB-модель (HTTP ${response.status}).`;
+    return {
+      item,
+      ok: false,
+      error,
+      statusCode: response.status,
+      retryAfterSec,
+    };
+  }
+
+  const dims =
+    Array.isArray(data.dimensionsM) &&
+    data.dimensionsM.length === 3 &&
+    data.dimensionsM.every((n) => typeof n === 'number' && Number.isFinite(n))
+      ? ([data.dimensionsM[0], data.dimensionsM[1], data.dimensionsM[2]] as [number, number, number])
+      : item.spec.dimensionsM;
+
+  const nextSpec: CustomCatalogSpec = {
+    ...item.spec,
+    modelId: data.modelId,
+    modelUrl:
+      typeof data.modelUrl === 'string' && data.modelUrl.trim()
+        ? data.modelUrl.trim()
+        : `/models/${encodeURIComponent(data.modelId)}.glb`,
+    ...(dims ? { dimensionsM: dims } : {}),
+    ...(typeof data.triangleCount === 'number'
+      ? { triangleCount: Math.round(data.triangleCount) }
+      : {}),
+    ...(typeof data.fileSizeBytes === 'number'
+      ? { fileSizeBytes: Math.round(data.fileSizeBytes) }
+      : {}),
+    yawFixDeg,
+  };
+
+  const updated: CustomCatalogItem = {
+    ...item,
+    status: 'synced',
+    spec: nextSpec,
+    errorMessage: undefined,
+    updatedAt: Date.now(),
+  };
+
+  await updateCustomCatalogItem(updated);
+  return { item: updated, ok: true };
 }
 
 export function customItemsToVariantSpecs(
@@ -621,9 +1251,16 @@ export function customItemsToVariantSpecs(
       textureKind: item.spec.textureKind,
       glassTintHex: item.spec.glassTintHex || undefined,
       shape: item.spec.shape,
+      parts: item.spec.parts,
+      modelId: item.spec.modelId,
+      modelUrl: item.spec.modelUrl,
+      triangleCount: item.spec.triangleCount,
+      fileSizeBytes: item.spec.fileSizeBytes,
+      generationTimeSec: item.spec.generationTimeSec,
+      yawFixDeg: item.spec.yawFixDeg,
       isCustom: true,
       thumbnailUrl: item.thumbnailUrl,
-      photoUrl: item.photos[0],
+      photoUrl: item.photos[item.preferredPhotoIndex ?? 0] ?? item.photos[0],
       dimensionsM: item.spec.dimensionsM,
       specsText: item.specsText,
       photosCount: item.photos.length,

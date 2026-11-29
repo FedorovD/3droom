@@ -216,6 +216,28 @@ export interface VariantShapeSpec {
   upperSectionRatio?: number;
 }
 
+export type CustomPartKind = 'box' | 'cylinder' | 'torus' | 'sphere' | 'capsule';
+export type CustomPartAxis = 'x' | 'y' | 'z';
+export type CustomPartMaterial = 'primary' | 'secondary' | 'metal' | 'glass' | 'emissive' | 'dark';
+
+export interface CustomPartSpec {
+  kind: CustomPartKind;
+  axis?: CustomPartAxis;
+  x: number;
+  y: number;
+  z: number;
+  sx: number;
+  sy: number;
+  sz: number;
+  mat: CustomPartMaterial;
+  colorHex?: string;
+  rotX?: number;
+  rotY?: number;
+  rotZ?: number;
+}
+
+export type GlbYawFixDeg = 0 | 90 | 180 | -90;
+
 export interface ObjectVariantSpec {
   id: string;
   type: EditableObjectType;
@@ -233,7 +255,21 @@ export interface ObjectVariantSpec {
   glassTintHex?: string;
   /** Architectural 3D procedural geometry specification */
   shape?: VariantShapeSpec;
-  /** True for user-uploaded custom items synced from Firestore + Gemini */
+  /** Composable normalized 3D primitives for appliances, fixtures, decor, and arbitrary custom forms */
+  parts?: CustomPartSpec[];
+  /** Generated GLB model identifier from Furniture 3D API */
+  modelId?: string;
+  /** Relative or absolute GLB asset URL from Furniture 3D API */
+  modelUrl?: string;
+  /** Mesh triangle count reported by Furniture 3D API */
+  triangleCount?: number;
+  /** GLB file size in bytes reported by Furniture 3D API */
+  fileSizeBytes?: number;
+  /** Server generation time in seconds */
+  generationTimeSec?: number;
+  /** Baked orientation fix (0, 90, 180, -90) applied server-side without re-inference */
+  yawFixDeg?: GlbYawFixDeg;
+  /** True for user-uploaded custom items synced from Firestore + AI/3D API */
   isCustom?: boolean;
   /** Real compressed uploaded mini-photo data URL */
   thumbnailUrl?: string;
@@ -1358,7 +1394,17 @@ export function getVariantSignature(spec: ObjectVariantSpec): string {
   const sh = spec.shape
     ? `${spec.shape.silhouette}:${spec.shape.columns}x${spec.shape.rows}:${spec.shape.bays?.join(',') ?? ''}:${spec.shape.glassFrameStyle ?? ''}:${spec.shape.upperSectionRatio ?? ''}:${spec.shape.legStyle}:${spec.shape.legHeightM}:${spec.shape.glassZone}:${spec.shape.hasFluting ? 1 : 0}:${spec.shape.hasTopContrast ? 1 : 0}:${spec.shape.handleStyle}:${spec.shape.hasBacklight ? 1 : 0}`
     : '';
-  return `${spec.id}|${spec.primaryHex}|${spec.secondaryHex}|${spec.metalHex}|${spec.roughness}|${spec.metalness}|${spec.textureKind}|${spec.glassTintHex ?? ''}|${dims}|${sh}|${spec.photoUrl ? spec.photoUrl.length : 0}|${spec.updatedAt ?? 0}`;
+  const partsSig =
+    spec.parts && spec.parts.length > 0
+      ? spec.parts
+          .map(
+            (p) =>
+              `${p.kind[0]}${p.axis ?? ''}${p.x},${p.y},${p.z},${p.sx},${p.sy},${p.sz},${p.mat[0]}${p.colorHex ?? ''}${p.rotX ?? ''}${p.rotY ?? ''}${p.rotZ ?? ''}`
+          )
+          .join(';')
+      : '';
+  const glbSig = spec.modelId ? `glb:${spec.modelId}:${spec.modelUrl ?? ''}:${spec.yawFixDeg ?? 0}` : '';
+  return `${spec.id}|${spec.primaryHex}|${spec.secondaryHex}|${spec.metalHex}|${spec.roughness}|${spec.metalness}|${spec.textureKind}|${spec.glassTintHex ?? ''}|${dims}|${sh}|${partsSig}|${glbSig}|${spec.photoUrl ? spec.photoUrl.length : 0}|${spec.updatedAt ?? 0}`;
 }
 
 /**
@@ -3164,10 +3210,18 @@ function createProceduralVariantTexture(
         const vein = Math.abs(Math.sin(x * 0.028 + y * 0.05 + Math.sin(x * 0.04) * 1.5)) < 0.04 ? -18 : 0;
         delta = cloud + vein + (rand() - 0.5) * 8;
       } else {
-        // Woven upholstery / bouclé / linen fabric
-        const weave = ((Math.floor(x / 2) + Math.floor(y / 2)) % 2 === 0 ? 5 : -5);
-        const thread = Math.sin(x * 1.3) * 3.5 + Math.sin(y * 1.3) * 3.5;
-        delta = weave + thread + (rand() - 0.5) * 12;
+        // Soft seamless woven / velour / bouclé upholstery (strictly periodic across `size`)
+        const tau = Math.PI * 2;
+        const u = (x / size) * tau;
+        const v = (y / size) * tau;
+        // Subtle organic velvet nap / tonal mottling
+        const nap =
+          Math.sin(u * 2 + Math.cos(v * 2) * 0.8) * 3.2 +
+          Math.cos(v * 3 - Math.sin(u * 2) * 0.7) * 2.4 +
+          Math.sin((u + v) * 5) * 1.4;
+        // Fine balanced micro-weave (no directional striping)
+        const weave = ((Math.floor(x / 2) + Math.floor(y / 2)) % 2 === 0 ? 1.8 : -1.8);
+        delta = nap + weave + (rand() - 0.5) * 5.2;
       }
       const idx = (y * size + x) * 4;
       img.data[idx] = Math.max(16, Math.min(246, br + delta));
@@ -3181,7 +3235,7 @@ function createProceduralVariantTexture(
   const tex = new THREE.CanvasTexture(canvas);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(spec.textureKind === 'wood' ? 2 : 4, spec.textureKind === 'wood' ? 2 : 4);
+  tex.repeat.set(spec.textureKind === 'wood' ? 2 : 3, spec.textureKind === 'wood' ? 2 : 3);
   tex.anisotropy = anisotropy;
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.needsUpdate = true;

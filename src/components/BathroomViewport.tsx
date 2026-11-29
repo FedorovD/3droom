@@ -2,7 +2,9 @@ import { MutableRefObject, useCallback, useEffect, useRef, useState } from 'reac
 import {
   ArrowDown,
   ArrowUp,
+  Box,
   Check,
+  Loader2,
   Move,
   Plus,
   RefreshCw,
@@ -39,6 +41,7 @@ import {
   getVariantById,
   getVariantsForType,
   getVariantThumbnail,
+  GlbYawFixDeg,
   VariantShapeSpec,
 } from '../scene/objectCatalog';
 import {
@@ -97,10 +100,17 @@ interface BathroomViewportProps {
   onCurrentRoomChange: (room: string) => void;
   objectEdits: ObjectEditsMap;
   catalogVersion: number;
-  onOpenCatalogModal: (initialType?: EditableObjectType) => void;
+  onOpenCatalogModal: (
+    initialType?: EditableObjectType,
+    targetObj?: { id: string; label: string; type: EditableObjectType } | null
+  ) => void;
   onMoveObject: (id: string, offset: [number, number, number]) => void;
   onRotateObject: (id: string, rotYDeg: number) => void;
   onReplaceObject: (id: string, variantId: string | null) => void;
+  onRotateGlbYaw: (variantId: string, yawFixDeg: GlbYawFixDeg) => Promise<string | null>;
+  glbYawBusyId: string | null;
+  glbActionError: string;
+  onDismissGlbActionError: () => void;
   onDeleteObject: (id: string) => void;
   onResetObject: (id: string) => void;
   captureCameraRef?: MutableRefObject<(() => PersistedCameraState) | null>;
@@ -233,6 +243,10 @@ export function BathroomViewport({
   onMoveObject,
   onRotateObject,
   onReplaceObject,
+  onRotateGlbYaw,
+  glbYawBusyId,
+  glbActionError,
+  onDismissGlbActionError,
   onDeleteObject,
   onResetObject,
   captureCameraRef,
@@ -266,6 +280,7 @@ export function BathroomViewport({
   const [rotInputValue, setRotInputValue] = useState('0');
   const [isEditingRot, setIsEditingRot] = useState(false);
   const [avatarRotY, setAvatarRotY] = useState(0);
+  const [glbLoadError, setGlbLoadError] = useState('');
   const skipRotBlurCommitRef = useRef(false);
 
   // Mutable refs so React state updates never recreate the WebGL context
@@ -428,10 +443,23 @@ export function BathroomViewport({
     requestRenderRef.current?.();
   }, [floorFinish]);
 
+  const glbEditCallbacksRef = useRef({
+    onAsyncModelApplied: () => {
+      setGlbLoadError('');
+      syncSelectionHighlightRef.current?.();
+      shadowDirtyRef.current = true;
+      requestRenderRef.current?.();
+      requestAnimationFrame(() => requestRenderRef.current?.());
+    },
+    onAsyncModelError: (_objectId: string, label: string, message: string) => {
+      setGlbLoadError(`Не удалось загрузить GLB «${label}»: ${message}`);
+    },
+  });
+
   // Sync apartment wall finish, stretch ceiling & furniture design config
   useEffect(() => {
     controllerRef.current?.setDesignConfig(designConfig);
-    controllerRef.current?.setObjectEdits(objectEditsRef.current);
+    controllerRef.current?.setObjectEdits(objectEditsRef.current, glbEditCallbacksRef.current);
     // Deselect if the selected object's furniture category was turned off
     if (selectedIdRef.current && controllerRef.current) {
       const candidates = controllerRef.current.getEditableObjects(selectedIdRef.current);
@@ -448,7 +476,7 @@ export function BathroomViewport({
   // Sync saved/edited object positions, replacements & deletions (and refresh whenever custom catalog syncs)
   useEffect(() => {
     objectEditsRef.current = objectEdits;
-    controllerRef.current?.setObjectEdits(objectEdits);
+    controllerRef.current?.setObjectEdits(objectEdits, glbEditCallbacksRef.current);
     if (
       selectedIdRef.current &&
       (objectEdits[selectedIdRef.current]?.deleted ||
@@ -3193,7 +3221,7 @@ export function BathroomViewport({
     bathroom.setLightingMode(lightingMode);
     bathroom.setFloorFinish(floorFinish);
     bathroom.setDesignConfig(designConfig);
-    bathroom.setObjectEdits(objectEditsRef.current);
+    bathroom.setObjectEdits(objectEditsRef.current, glbEditCallbacksRef.current);
     bathroom.setDimensionMode(dimensionMode);
     bathroom.updateCutaway(
       walkModeRef.current ? 'interior' : viewModeRef.current,
@@ -3350,7 +3378,7 @@ export function BathroomViewport({
         };
       }
       objectEditsRef.current = nextEdits;
-      controllerRef.current?.setObjectEdits(nextEdits);
+      controllerRef.current?.setObjectEdits(nextEdits, glbEditCallbacksRef.current);
       syncSelectionHighlightRef.current?.();
       shadowDirtyRef.current = true;
       requestRenderRef.current?.();
@@ -3452,6 +3480,24 @@ export function BathroomViewport({
           -- FPS
         </span>
       </div>
+
+      {/* Non-blocking GLB Load / Yaw Error Notice */}
+      {(glbLoadError || glbActionError) && (
+        <div className="fixed top-12 left-3 z-30 flex max-w-md items-center gap-2 border border-[#c47c7c]/45 bg-[#261919]/95 px-3 py-1.5 text-[11px] text-[#f2c8c8] shadow-xl sm:top-14 sm:left-5">
+          <span className="min-w-0 flex-1 leading-snug">{glbActionError || glbLoadError}</span>
+          <button
+            type="button"
+            onClick={() => {
+              setGlbLoadError('');
+              onDismissGlbActionError();
+            }}
+            className="shrink-0 text-[#f2c8c8]/70 hover:text-white"
+            aria-label="Скрыть уведомление"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Screen-Anchored Floating Object Action Bar (Move / Replace / Reset / Delete) */}
       <div
@@ -3576,6 +3622,66 @@ export function BathroomViewport({
               </button>
             </div>
 
+            {/* GLB Model Info & Zero-Inference Facade Yaw Controls */}
+            {!isSelectedScaleAvatar && activeVariantSpec?.modelId && (
+              <div className="border-t border-white/10 bg-[#141715] px-2.5 py-1.5">
+                <div className="mb-1 flex flex-wrap items-center justify-between gap-2 text-[9.5px] text-[#9eb2a4]">
+                  <span className="flex items-center gap-1 font-semibold tracking-wide text-[#b5d6be] uppercase">
+                    <Box className="h-3 w-3" />
+                    <span>GLB · Фасад</span>
+                  </span>
+                  <span className="font-mono-nums text-[#8d9d92]">
+                    {[
+                      activeVariantSpec.dimensionsM
+                        ? `${Math.round(activeVariantSpec.dimensionsM[0] * 100)}×${Math.round(activeVariantSpec.dimensionsM[2] * 100)}×${Math.round(activeVariantSpec.dimensionsM[1] * 100)} см`
+                        : null,
+                      activeVariantSpec.triangleCount !== undefined
+                        ? `${activeVariantSpec.triangleCount.toLocaleString('ru-RU')} треуг.`
+                        : null,
+                      activeVariantSpec.fileSizeBytes !== undefined
+                        ? activeVariantSpec.fileSizeBytes >= 1_048_576
+                          ? `${(activeVariantSpec.fileSizeBytes / 1_048_576).toFixed(1)} МБ`
+                          : `${Math.max(1, Math.round(activeVariantSpec.fileSizeBytes / 1024))} КБ`
+                        : null,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1">
+                  {(
+                    [
+                      [0, 'Фасад вперёд'],
+                      [90, '90°'],
+                      [180, '180°'],
+                      [-90, '−90°'],
+                    ] as Array<[GlbYawFixDeg, string]>
+                  ).map(([deg, label]) => {
+                    const currentYaw = activeVariantSpec.yawFixDeg ?? 0;
+                    const isActive = currentYaw === deg;
+                    const isBusy = glbYawBusyId === activeVariantSpec.id;
+                    return (
+                      <button
+                        key={deg}
+                        type="button"
+                        disabled={Boolean(glbYawBusyId)}
+                        onClick={() => void onRotateGlbYaw(activeVariantSpec.id, deg)}
+                        className={`flex items-center gap-1 border px-1.5 py-0.5 text-[10px] font-medium transition-colors disabled:opacity-50 ${
+                          isActive
+                            ? 'border-[#89a692] bg-[#26362b] text-white'
+                            : 'border-white/10 bg-[#1d211f] text-[#c7cfc9] hover:border-[#7a9181] hover:text-white'
+                        }`}
+                        title="Повернуть базовую ориентацию фасада GLB на сервере (без повторной генерации)"
+                      >
+                        {isBusy && isActive && <Loader2 className="h-2.5 w-2.5 animate-spin" />}
+                        <span>{label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             {/* Same-Type Replacement Catalog with Mini Photos */}
             {replaceOpen && replacementOptions.length > 0 && (
               <div className="w-full min-w-[276px] border-t border-white/10 bg-[#141715] p-2 sm:min-w-[320px]">
@@ -3586,12 +3692,18 @@ export function BathroomViewport({
                   <div className="flex shrink-0 items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => onOpenCatalogModal(selectedObj.type)}
+                      onClick={() =>
+                        onOpenCatalogModal(selectedObj.type, {
+                          id: selectedObj.id,
+                          label: selectedObj.label,
+                          type: selectedObj.type,
+                        })
+                      }
                       className="flex items-center gap-0.5 text-[10px] font-medium text-[#b8d4bf] transition-colors hover:text-white"
-                      title="Добавить свой предмет этого типа"
+                      title="Загрузить 1–4 фото и сгенерировать 3D-модель через GLB-сервер или Gemini"
                     >
                       <Plus className="h-3 w-3" />
-                      <span>Свой</span>
+                      <span>3D из фото</span>
                     </button>
                     {activeVariantId && !isPlacedObjectId(selectedObj.id) && (
                       <button
@@ -3629,11 +3741,15 @@ export function BathroomViewport({
                               draggable={false}
                             />
                           )}
-                          {opt.isCustom && (
-                            <span className="absolute top-1 left-1 bg-[#141715]/88 px-1 py-0.5 text-[8.5px] font-semibold tracking-wide text-[#a9ccb4] uppercase">
-                              Свой
+                          {opt.modelId ? (
+                            <span className="absolute top-1 left-1 bg-[#1b2c22]/92 px-1 py-0.5 text-[8.5px] font-semibold tracking-wide text-[#b9e0c5] uppercase">
+                              GLB
                             </span>
-                          )}
+                          ) : opt.isCustom ? (
+                            <span className="absolute top-1 left-1 bg-[#19242d]/92 px-1 py-0.5 text-[8.5px] font-semibold tracking-wide text-[#b2d1e8] uppercase">
+                              Gemini
+                            </span>
+                          ) : null}
                           {isSelected && (
                             <span className="absolute top-1 right-1 flex h-4 w-4 items-center justify-center bg-[#7a9181] text-[#111412] shadow">
                               <Check className="h-2.5 w-2.5" />

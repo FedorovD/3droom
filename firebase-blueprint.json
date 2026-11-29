@@ -67,14 +67,18 @@
           "enum": ["pending", "synced", "error"],
           "description": "Synchronization status with Gemini Vision analysis."
         },
+        "preferredPhotoIndex": {
+          "type": "number",
+          "description": "Optional 0-based index (0..3) of the user-selected frontal reference photo."
+        },
         "spec": {
           "type": "object",
-          "description": "AI-analyzed PBR palette, dimensionsM [W,H,D], and structured 3D procedural shape blueprint."
+          "description": "Analyzed PBR palette, dimensionsM [W,H,D], procedural shape/parts, and optional Furniture 3D GLB asset metadata (modelId, modelUrl, triangleCount, fileSizeBytes, generationTimeSec, yawFixDeg)."
         },
         "errorMessage": {
           "type": "string",
           "maxLength": 300,
-          "description": "Optional last sync error message."
+          "description": "Optional last sync or generation error message."
         },
         "refinementNotes": {
           "type": "string",

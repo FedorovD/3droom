@@ -27,6 +27,7 @@ import {
 import {
   EditableObjectType,
   getEditableDesignGroup,
+  GlbYawFixDeg,
   registerCustomVariants,
   VariantShapeSpec,
 } from './scene/objectCatalog';
@@ -36,6 +37,7 @@ import {
   CustomCatalogItem,
   customItemsToVariantSpecs,
   listCustomCatalogItems,
+  rotateFurniture3DModelYaw,
 } from './state/customCatalog';
 import {
   copyTextToClipboard,
@@ -102,6 +104,13 @@ export default function App() {
   const [catalogVersion, setCatalogVersion] = useState(0);
   const [catalogModalOpen, setCatalogModalOpen] = useState(false);
   const [catalogInitialType, setCatalogInitialType] = useState<EditableObjectType | null>(null);
+  const [catalogTargetObj, setCatalogTargetObj] = useState<{
+    id: string;
+    label: string;
+    type: EditableObjectType;
+  } | null>(null);
+  const [glbYawBusyId, setGlbYawBusyId] = useState<string | null>(null);
+  const [glbActionError, setGlbActionError] = useState('');
 
   const applyCustomCatalogItems = useCallback((nextItems: CustomCatalogItem[]) => {
     registerCustomVariants(customItemsToVariantSpecs(nextItems));
@@ -137,10 +146,17 @@ export default function App() {
   );
   const customSyncedCount = customItems.length - customPendingCount;
 
-  const handleOpenCatalogModal = useCallback((initialType?: EditableObjectType) => {
-    setCatalogInitialType(initialType ?? null);
-    setCatalogModalOpen(true);
-  }, []);
+  const handleOpenCatalogModal = useCallback(
+    (
+      initialType?: EditableObjectType,
+      targetObj?: { id: string; label: string; type: EditableObjectType } | null
+    ) => {
+      setCatalogInitialType(targetObj?.type ?? initialType ?? null);
+      setCatalogTargetObj(targetObj ?? null);
+      setCatalogModalOpen(true);
+    },
+    []
+  );
 
   const getSpawnPoseRef = useRef<
     ((type: EditableObjectType, shape?: VariantShapeSpec) => SpawnPose) | null
@@ -149,7 +165,38 @@ export default function App() {
 
   const handleCloseCatalogModal = useCallback(() => {
     setCatalogModalOpen(false);
+    setCatalogTargetObj(null);
   }, []);
+
+  const handleRotateGlbYaw = useCallback(
+    async (variantId: string, yawFixDeg: GlbYawFixDeg): Promise<string | null> => {
+      if (glbYawBusyId) return null;
+      const target = customItems.find((it) => it.id === variantId);
+      if (!target || !target.spec?.modelId) return null;
+
+      setGlbYawBusyId(variantId);
+      setGlbActionError('');
+      try {
+        const result = await rotateFurniture3DModelYaw(target, yawFixDeg);
+        if (result.ok) {
+          applyCustomCatalogItems(
+            customItems.map((it) => (it.id === result.item.id ? result.item : it))
+          );
+          return null;
+        }
+        const msg = result.error || 'Не удалось повернуть GLB-модель.';
+        setGlbActionError(msg);
+        return msg;
+      } catch {
+        const msg = 'Не удалось сохранить поворот GLB-модели.';
+        setGlbActionError(msg);
+        return msg;
+      } finally {
+        setGlbYawBusyId(null);
+      }
+    },
+    [applyCustomCatalogItems, customItems, glbYawBusyId]
+  );
 
   const handlePlaceCatalogItemInScene = useCallback((item: CustomCatalogItem) => {
     if (item.status !== 'synced' || !item.spec) return;
@@ -731,6 +778,10 @@ export default function App() {
         onMoveObject={handleMoveObject}
         onRotateObject={handleRotateObject}
         onReplaceObject={handleReplaceObject}
+        onRotateGlbYaw={handleRotateGlbYaw}
+        glbYawBusyId={glbYawBusyId}
+        glbActionError={glbActionError}
+        onDismissGlbActionError={() => setGlbActionError('')}
         onDeleteObject={handleDeleteObject}
         onResetObject={handleResetObject}
         captureCameraRef={captureCameraRef}
@@ -810,11 +861,17 @@ export default function App() {
       <CatalogManagerModal
         open={catalogModalOpen}
         initialType={catalogInitialType}
+        targetSceneObject={catalogTargetObj}
         items={customItems}
         loading={customItemsLoading}
         loadError={customItemsError}
         onItemsChange={applyCustomCatalogItems}
         onPlaceInScene={handlePlaceCatalogItemInScene}
+        onReplaceSceneObject={(objectId, item) => {
+          handleReplaceObject(objectId, item.id);
+          setCatalogModalOpen(false);
+          setCatalogTargetObj(null);
+        }}
         onClose={handleCloseCatalogModal}
       />
     </main>

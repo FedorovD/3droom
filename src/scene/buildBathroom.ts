@@ -15,8 +15,10 @@ import {
   applyObjectEdits,
   indexEditableObjects,
   markEditable,
+  ObjectEditsCallbacks,
   ObjectEditsMap,
 } from './editableObjects';
+import { disposeVariantModelGroup } from './variantModels';
 import { createObjectVariantMaterialCache } from './objectCatalog';
 import {
   applyWorldBoxUVs,
@@ -40,7 +42,7 @@ export interface BathroomSceneController {
   setFloorFinish: (finishId: FloorFinishId) => void;
   setDesignConfig: (config: DesignConfig) => void;
   setDimensionMode: (mode: DimensionMode) => void;
-  setObjectEdits: (edits: ObjectEditsMap) => void;
+  setObjectEdits: (edits: ObjectEditsMap, callbacks?: ObjectEditsCallbacks) => void;
   getEditableObjects: (id: string) => THREE.Object3D[];
   updateCutaway: (
     viewMode: ViewMode,
@@ -842,8 +844,13 @@ export function buildBathroomScene(
     }
   });
 
-  const setObjectEdits = (edits: ObjectEditsMap) => {
-    applyObjectEdits(editableIndex, edits, variantMatCache, placedItemsGroup);
+  let sceneDisposed = false;
+
+  const setObjectEdits = (edits: ObjectEditsMap, callbacks?: ObjectEditsCallbacks) => {
+    applyObjectEdits(editableIndex, edits, variantMatCache, placedItemsGroup, {
+      ...callbacks,
+      isDisposed: () => sceneDisposed || Boolean(callbacks?.isDisposed?.()),
+    });
   };
 
   const getEditableObjects = (id: string): THREE.Object3D[] => {
@@ -851,6 +858,17 @@ export function buildBathroomScene(
   };
 
   const dispose = () => {
+    sceneDisposed = true;
+    editableIndex.forEach((objs) => {
+      for (const obj of objs) {
+        const prevModel = obj.userData.variantModelGroup as THREE.Group | undefined;
+        if (prevModel) {
+          obj.remove(prevModel);
+          disposeVariantModelGroup(prevModel);
+          delete obj.userData.variantModelGroup;
+        }
+      }
+    });
     variantMatCache.dispose();
     apartmentShell.dispose();
     mats.dispose();

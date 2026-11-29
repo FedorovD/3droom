@@ -1,10 +1,13 @@
 import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import {
+  CustomPartSpec,
   inferShapeSpecForVariant,
   ObjectVariantSpec,
   VariantMaterialBundle,
   VariantShapeSpec,
 } from './objectCatalog';
+import { disposeGlbModelGroup } from './glbModelLoader';
 
 export interface EditableSlotPlacement {
   /** Rotation around Y in parent-local space so model's +Z front faces into the room */
@@ -76,8 +79,12 @@ export function shouldUseProceduralModel(
   objectId: string,
   spec: ObjectVariantSpec
 ): boolean {
+  if (spec.isCustom && Array.isArray(spec.parts) && spec.parts.length >= 2) {
+    return true;
+  }
+
   // Built-in sofa/bed/kitchen/media/bath assemblies keep their bespoke apartment geometry unless
-  // this is a custom uploaded sofa/bed or a type with full procedural silhouettes.
+  // this is a custom uploaded item with explicit 3D procedural geometry.
   if (
     spec.type === 'storage' ||
     spec.type === 'table' ||
@@ -91,6 +98,13 @@ export function shouldUseProceduralModel(
 
   if (spec.isCustom && (spec.type === 'sofa' || spec.type === 'bed' || spec.type === 'lighting' || spec.type === 'art')) {
     return inferShapeSpecForVariant(spec) !== null;
+  }
+
+  if (
+    spec.isCustom &&
+    (spec.type === 'bath_fixtures' || spec.type === 'kitchen' || spec.type === 'media_decor' || spec.type === 'decor')
+  ) {
+    return true;
   }
 
   return false;
@@ -146,6 +160,169 @@ function addCyl(
   return mesh;
 }
 
+/**
+ * Applies uniform world-meter box-projected UVs so soft upholstered cushions and extruded bolsters
+ * share identical fabric weave density without stretching on narrow edges.
+ */
+function applyBoxMeterUVs(geo: THREE.BufferGeometry, uvScale = 0.85): void {
+  const pos = geo.attributes.position;
+  if (!pos) return;
+  if (!geo.attributes.normal) {
+    geo.computeVertexNormals();
+  }
+  const norm = geo.attributes.normal;
+  const uvs = new Float32Array(pos.count * 2);
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    const nx = Math.abs(norm.getX(i));
+    const ny = Math.abs(norm.getY(i));
+    const nz = Math.abs(norm.getZ(i));
+    if (ny >= nx && ny >= nz) {
+      uvs[i * 2] = x * uvScale;
+      uvs[i * 2 + 1] = z * uvScale;
+    } else if (nx >= nz) {
+      uvs[i * 2] = z * uvScale;
+      uvs[i * 2 + 1] = y * uvScale;
+    } else {
+      uvs[i * 2] = x * uvScale;
+      uvs[i * 2 + 1] = y * uvScale;
+    }
+  }
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+}
+
+function addRoundedBox(
+  parent: THREE.Object3D,
+  w: number,
+  h: number,
+  d: number,
+  radius: number,
+  x: number,
+  y: number,
+  z: number,
+  mat: THREE.Material,
+  segments = 4,
+  castShadow = true
+): THREE.Mesh {
+  const cw = Math.max(0.01, w);
+  const ch = Math.max(0.01, h);
+  const cd = Math.max(0.01, d);
+  const r = Math.max(0.002, Math.min(radius, cw * 0.44, ch * 0.44, cd * 0.44));
+  const geo = new RoundedBoxGeometry(cw, ch, cd, segments, r);
+  applyBoxMeterUVs(geo);
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.position.set(x, y, z);
+  mesh.castShadow = castShadow;
+  mesh.receiveShadow = true;
+  parent.add(mesh);
+  return mesh;
+}
+
+interface SoftProfileExtrudeOptions {
+  rBotLeft: number;
+  rBotRight: number;
+  rTopLeft: number;
+  rTopRight: number;
+  bevelSize: number;
+  bevelThickness: number;
+  topTaper?: number;
+  crown?: number;
+  bevelSegments?: number;
+  curveSegments?: number;
+}
+
+/**
+ * Builds a plush, pillowy extruded 3D cushion/bolster with independent corner radii, gentle
+ * upper fullness/taper, subtle top crown arch, smooth bevels, and uniform world-meter UVs.
+ * Profile lies in XY (width × height) and extrudes along Z (depth), centered at origin.
+ */
+function createSoftProfileExtrudeGeometry(
+  w: number,
+  h: number,
+  depth: number,
+  opts: SoftProfileExtrudeOptions
+): THREE.BufferGeometry {
+  const cw = Math.max(0.04, w);
+  const ch = Math.max(0.04, h);
+  const cd = Math.max(0.03, depth);
+
+  const bevelS = Math.max(0.004, Math.min(opts.bevelSize, cw * 0.24, ch * 0.24));
+  const bevelT = Math.max(0.004, Math.min(opts.bevelThickness, cd * 0.34));
+  const sw = Math.max(0.02, cw - bevelS * 2);
+  const sh = Math.max(0.02, ch - bevelS * 2);
+  const ed = Math.max(0.008, cd - bevelT * 2);
+
+  const hx = sw * 0.5;
+  const hy = sh * 0.5;
+  const taper = Math.max(0, Math.min(opts.topTaper ?? 0, sw * 0.14));
+  const topW = Math.max(0.016, sw - taper * 2);
+  const crown = Math.max(0, Math.min(opts.crown ?? 0, sh * 0.12));
+
+  let rBL = Math.max(0.004, Math.min(opts.rBotLeft, sw * 0.44, sh * 0.44));
+  let rBR = Math.max(0.004, Math.min(opts.rBotRight, sw * 0.44, sh * 0.44));
+  if (rBL + rBR > sw - 0.006) {
+    const k = (sw - 0.006) / (rBL + rBR);
+    rBL *= k;
+    rBR *= k;
+  }
+
+  let rTL = Math.max(0.004, Math.min(opts.rTopLeft, topW * 0.46, sh - rBL - 0.008));
+  let rTR = Math.max(0.004, Math.min(opts.rTopRight, topW * 0.46, sh - rBR - 0.008));
+  if (rTL + rTR > topW - 0.006) {
+    const k = (topW - 0.006) / (rTL + rTR);
+    rTL *= k;
+    rTR *= k;
+  }
+
+  const shape = new THREE.Shape();
+  shape.moveTo(-hx + rBL, -hy);
+  shape.lineTo(hx - rBR, -hy);
+  shape.quadraticCurveTo(hx, -hy, hx, -hy + rBR);
+
+  // Right flank rising smoothly with gentle pillow fullness
+  shape.quadraticCurveTo(hx + (taper > 0 ? taper * 0.3 : 0), 0, hx - taper, hy - rTR);
+  shape.quadraticCurveTo(hx - taper, hy, hx - taper - rTR, hy);
+
+  // Gently crowned top surface
+  if (crown > 0.001) {
+    shape.quadraticCurveTo(0, hy + crown, -hx + taper + rTL, hy);
+  } else {
+    shape.lineTo(-hx + taper + rTL, hy);
+  }
+
+  shape.quadraticCurveTo(-hx + taper, hy, -hx + taper, hy - rTL);
+  // Left flank descending smoothly back to bottom-left
+  shape.quadraticCurveTo(-hx - (taper > 0 ? taper * 0.3 : 0), 0, -hx, -hy + rBL);
+  shape.quadraticCurveTo(-hx, -hy, -hx + rBL, -hy);
+  shape.closePath();
+
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: ed,
+    bevelEnabled: true,
+    bevelSize: bevelS,
+    bevelThickness: bevelT,
+    bevelSegments: opts.bevelSegments ?? 5,
+    curveSegments: opts.curveSegments ?? 12,
+    steps: 1,
+  });
+  geo.center();
+  geo.computeVertexNormals();
+  applyBoxMeterUVs(geo);
+  return geo;
+}
+
+function hasColorContrast(hexA?: string, hexB?: string): boolean {
+  if (!hexA || !hexB) return false;
+  const ca = new THREE.Color(hexA);
+  const cb = new THREE.Color(hexB);
+  const dr = ca.r - cb.r;
+  const dg = ca.g - cb.g;
+  const db = ca.b - cb.b;
+  return Math.sqrt(dr * dr + dg * dg + db * db) > 0.16;
+}
+
 function createGlassMat(bundle: VariantMaterialBundle): THREE.Material {
   if (bundle.glass) return bundle.glass;
   return new THREE.MeshStandardMaterial({
@@ -167,7 +344,8 @@ function buildLegs(
   legH: number,
   legStyle: VariantShapeSpec['legStyle'],
   mat: THREE.Material,
-  cols = 2
+  cols = 2,
+  allowCenterLegs = true
 ): void {
   if (legStyle === 'floating' || legH <= 0.01) return;
 
@@ -192,8 +370,8 @@ function buildLegs(
     // Full-width top perimeter rail directly under carcass
     addBox(g, lx * 2 + bar, bar * 0.85, bar, 0, legH - bar * 0.42, lz, mat);
     addBox(g, lx * 2 + bar, bar * 0.85, bar, 0, legH - bar * 0.42, -lz, mat);
-    // Intermediate support legs on wide cabinets (>= 1.35 m)
-    if (w >= 1.35) {
+    // Intermediate support legs on wide cabinets (>= 1.35 m) when allowed
+    if (allowCenterLegs && w >= 1.35) {
       const midXs = cols >= 4 ? [-w * 0.24, w * 0.24] : [0];
       for (const mx of midXs) {
         addBox(g, bar, legH, bar, mx, legH * 0.5, lz, mat);
@@ -205,7 +383,7 @@ function buildLegs(
 
   // Straight or tapered corner legs + intermediate support legs for wide cabinets
   const legXs: number[] = [-lx, lx];
-  if (!isTapered && w >= 1.35) {
+  if (allowCenterLegs && !isTapered && w >= 1.35) {
     if (cols >= 4) {
       legXs.push(-w * 0.245, w * 0.245);
     } else {
@@ -328,10 +506,11 @@ function buildStorageModel(
 
   buildLegs(g, w, d, legH, shape.legStyle, metalMat, cols);
 
-  // Outer architectural carcass: flush left/right sides, bottom panel, top panel, and back panel
+  // Outer architectural carcass: flush left/right sides (ending cleanly under top slab to prevent Z-fighting), bottom panel, and top panel
   const topOverhang = shape.hasTopContrast ? 0.008 : 0.0;
-  addBox(g, wallT, bodyH, d, -w * 0.5 + wallT * 0.5, bodyY0 + bodyH * 0.5, 0, bodyMat);
-  addBox(g, wallT, bodyH, d, w * 0.5 - wallT * 0.5, bodyY0 + bodyH * 0.5, 0, bodyMat);
+  const sideH = Math.max(0.08, bodyH - topT);
+  addBox(g, wallT, sideH, d, -w * 0.5 + wallT * 0.5, bodyY0 + sideH * 0.5, 0, bodyMat);
+  addBox(g, wallT, sideH, d, w * 0.5 - wallT * 0.5, bodyY0 + sideH * 0.5, 0, bodyMat);
   addBox(g, w - wallT * 2, wallT, d, 0, bodyY0 + wallT * 0.5, 0, bodyMat);
   addBox(
     g,
@@ -786,9 +965,6 @@ function buildStorageModel(
       if (s > 0 || hasLowerClosed) {
         addBox(g, innerW, 0.016, carcassD - 0.015, 0, sy, carcassCz, contrastMat);
       }
-      const bx = -innerW * 0.3 + ((s * 0.31) % 0.6) * innerW;
-      addBox(g, 0.032, 0.16, 0.13, bx, sy + 0.09, carcassCz, bodyMat, false);
-      addBox(g, 0.028, 0.14, 0.12, bx + 0.034, sy + 0.08, carcassCz, metalMat, false);
     }
 
     if (hasLowerClosed) {
@@ -866,37 +1042,52 @@ function buildTableModel(
   d: number,
   shape: VariantShapeSpec,
   bundle: VariantMaterialBundle,
-  ownedMaterials: THREE.Material[]
+  ownedMaterials: THREE.Material[],
+  spec?: ObjectVariantSpec
 ): void {
-  const topT = Math.min(0.045, Math.max(0.022, h * 0.06));
+  const topT = Math.min(0.044, Math.max(0.022, h * 0.055));
   const topY = h - topT * 0.5;
+  const text = `${spec?.label ?? ''} ${spec?.subtitle ?? ''}`.toLowerCase();
 
   if (shape.silhouette === 'round_pedestal') {
-    const rad = Math.max(0.24, Math.min(w, d) * 0.5);
-    addCyl(g, rad, rad, topT, 0, topY, 0, bundle.primary, 32);
-    const pedH = Math.max(0.14, h - topT - 0.022);
-    const pedR = Math.max(0.08, rad * 0.34);
-    addCyl(g, pedR * 0.9, pedR, pedH, 0, 0.022 + pedH * 0.5, 0, bundle.primary, 24);
-    if (shape.hasFluting) {
-      const ribs = 14;
-      for (let i = 0; i < ribs; i++) {
-        const ang = (i / ribs) * Math.PI * 2;
-        addCyl(
-          g,
-          0.014,
-          0.015,
-          pedH - 0.02,
-          Math.cos(ang) * (pedR + 0.004),
-          0.022 + pedH * 0.5,
-          Math.sin(ang) * (pedR + 0.004),
-          bundle.primary,
-          8,
-          false
-        );
-      }
+    const isOval = Math.max(w, d) / Math.max(0.01, Math.min(w, d)) > 1.18;
+    const rx = Math.max(0.2, w * 0.5);
+    const rz = Math.max(0.2, d * 0.5);
+    const baseR = Math.min(rx, rz);
+
+    // Top slab (exact circle or true oval preserving full w × d footprint)
+    const topMesh = addCyl(g, baseR, baseR, topT, 0, topY, 0, bundle.primary, 36);
+    if (isOval) {
+      topMesh.scale.set(rx / baseR, 1, rz / baseR);
     }
-    // Base ring plinth
-    addCyl(g, Math.max(pedR + 0.04, rad * 0.56), Math.max(pedR + 0.05, rad * 0.58), 0.022, 0, 0.011, 0, bundle.metal, 28);
+
+    const pedH = Math.max(0.14, h - topT - 0.022);
+    const pedR = Math.max(0.08, baseR * 0.34);
+    const pedOffsets = isOval && w >= d * 1.35 ? [-w * 0.24, w * 0.24] : [0];
+
+    for (const px of pedOffsets) {
+      const pr = pedOffsets.length > 1 ? Math.min(pedR, d * 0.18) : pedR;
+      addCyl(g, pr * 0.9, pr, pedH, px, 0.022 + pedH * 0.5, 0, bundle.primary, 24);
+      if (shape.hasFluting) {
+        const ribs = 14;
+        for (let i = 0; i < ribs; i++) {
+          const ang = (i / ribs) * Math.PI * 2;
+          addCyl(
+            g,
+            0.014,
+            0.015,
+            pedH - 0.02,
+            px + Math.cos(ang) * (pr + 0.004),
+            0.022 + pedH * 0.5,
+            Math.sin(ang) * (pr + 0.004),
+            bundle.primary,
+            8,
+            false
+          );
+        }
+      }
+      addCyl(g, Math.max(pr + 0.04, baseR * 0.52), Math.max(pr + 0.05, baseR * 0.54), 0.022, px, 0.011, 0, bundle.metal, 28);
+    }
     return;
   }
 
@@ -904,30 +1095,60 @@ function buildTableModel(
     const glassMat = createGlassMat(bundle);
     if (!bundle.glass) ownedMaterials.push(glassMat);
 
-    // Slim perimeter metal frame
+    const isRoundOrOval =
+      /овал|кругл|oval|round/i.test(text) && !/прямоуг|квадрат|rect|square/i.test(text);
     const frameH = 0.024;
-    const frameW = 0.024;
+    const frameW = 0.022;
+
+    if (isRoundOrOval) {
+      const rx = Math.max(0.2, w * 0.5);
+      const rz = Math.max(0.2, d * 0.5);
+      const baseR = Math.min(rx, rz);
+      const rimGeo = new THREE.TorusGeometry(baseR - 0.012, 0.013, 12, 36);
+      rimGeo.rotateX(Math.PI / 2);
+      const rim = new THREE.Mesh(rimGeo, bundle.metal);
+      rim.position.set(0, topY, 0);
+      rim.scale.set(rx / baseR, 1, rz / baseR);
+      rim.castShadow = true;
+      rim.receiveShadow = true;
+      g.add(rim);
+
+      const glassTop = addCyl(g, baseR - 0.016, baseR - 0.016, 0.01, 0, topY + 0.002, 0, glassMat, 36, false);
+      glassTop.scale.set(rx / baseR, 1, rz / baseR);
+
+      if (shape.rows >= 2 && h <= 0.58) {
+        const shelf = addCyl(g, baseR * 0.82, baseR * 0.82, 0.018, 0, h * 0.34, 0, bundle.primary, 32);
+        shelf.scale.set(rx / baseR, 1, rz / baseR);
+      }
+
+      const legRx = rx * 0.64;
+      const legRz = rz * 0.64;
+      const legH = Math.max(0.14, h - frameH);
+      for (const [lx, lz] of [[-legRx, -legRz], [legRx, -legRz], [-legRx, legRz], [legRx, legRz]]) {
+        addCyl(g, 0.013, 0.012, legH, lx, legH * 0.5, lz, bundle.metal, 14);
+      }
+      return;
+    }
+
+    // Sleek rectangular glass table with perimeter metal frame
     addBox(g, w, frameH, frameW, 0, topY, d * 0.5 - frameW * 0.5, bundle.metal);
     addBox(g, w, frameH, frameW, 0, topY, -d * 0.5 + frameW * 0.5, bundle.metal);
     addBox(g, frameW, frameH, d - frameW * 2, -w * 0.5 + frameW * 0.5, topY, 0, bundle.metal);
     addBox(g, frameW, frameH, d - frameW * 2, w * 0.5 - frameW * 0.5, topY, 0, bundle.metal);
-    // Glass tabletop
     addBox(g, w - frameW * 1.8, 0.01, d - frameW * 1.8, 0, topY + 0.004, 0, glassMat, false);
-    // Lower stone/wood shelf if low table
-    if (h <= 0.55) {
+    if (shape.rows >= 2 && h <= 0.58) {
       addBox(g, w - 0.08, 0.02, d - 0.08, 0, h * 0.34, 0, bundle.primary);
     }
-    buildLegs(g, w, d, h - frameH, 'straight', bundle.metal);
+    buildLegs(g, w, d, h - frameH, 'straight', bundle.metal, 2, false);
     return;
   }
 
   if (shape.silhouette === 'nesting_plinth') {
-    // Architectural two-tier designer slab + offset nesting stone plinth
     const mainW = w * 0.78;
     const mainD = d * 0.78;
     const mainH = h * 0.84;
-    addBox(g, mainW, 0.04, mainD, -w * 0.08, mainH - 0.02, d * 0.06, bundle.primary);
-    addBox(g, mainW * 0.62, mainH - 0.04, mainD * 0.62, -w * 0.08, (mainH - 0.04) * 0.5, d * 0.06, bundle.secondary);
+    addRoundedBox(g, mainW, 0.04, mainD, 0.01, -w * 0.08, mainH - 0.02, d * 0.06, bundle.primary, 3);
+    addRoundedBox(g, mainW * 0.62, mainH - 0.04, mainD * 0.62, 0.012, -w * 0.08, (mainH - 0.04) * 0.5, d * 0.06, bundle.secondary, 3);
 
     const sideR = Math.max(0.18, Math.min(w, d) * 0.32);
     addCyl(g, sideR, sideR, 0.032, w * 0.24, h - 0.016, -d * 0.2, bundle.secondary, 26);
@@ -935,11 +1156,14 @@ function buildTableModel(
     return;
   }
 
-  // rect_legs (rectangular table / desk)
-  addBox(g, w, topT, d, 0, topY, 0, bundle.primary);
-  // Subtle recessed apron frame
-  addBox(g, Math.max(0.1, w - 0.1), 0.042, Math.max(0.1, d - 0.1), 0, topY - topT * 0.5 - 0.021, 0, bundle.secondary);
-  buildLegs(g, w, d, h - topT, shape.legStyle === 'floating' ? 'straight' : shape.legStyle, bundle.metal);
+  // rect_legs (rectangular dining table / coffee table / study desk)
+  const legStyle = shape.legStyle === 'floating' ? 'straight' : shape.legStyle;
+  addRoundedBox(g, w, topT, d, Math.min(0.01, topT * 0.28), 0, topY, 0, bundle.primary, 2);
+  // Subtle recessed wood apron only for tapered legs (straight/sled legs already include their perimeter metal apron)
+  if (legStyle === 'tapered') {
+    addBox(g, Math.max(0.1, w - 0.14), 0.042, Math.max(0.1, d - 0.14), 0, topY - topT * 0.5 - 0.021, 0, bundle.primary);
+  }
+  buildLegs(g, w, d, h - topT, legStyle, bundle.metal, 2, false);
 }
 
 function buildChairModel(
@@ -948,14 +1172,33 @@ function buildChairModel(
   h: number,
   d: number,
   shape: VariantShapeSpec,
-  bundle: VariantMaterialBundle
+  bundle: VariantMaterialBundle,
+  spec?: ObjectVariantSpec
 ): void {
   if (shape.silhouette === 'round_pouf') {
-    const rad = Math.max(0.18, Math.min(w, d) * 0.5);
-    const plinthH = 0.045;
-    const bodyH = Math.max(0.24, h - plinthH);
-    addCyl(g, rad * 0.92, rad * 0.95, plinthH, 0, plinthH * 0.5, 0, bundle.metal, 24);
-    addCyl(g, rad, rad * 0.98, bodyH, 0, plinthH + bodyH * 0.5, 0, bundle.primary, 28);
+    const rad = Math.max(0.16, Math.min(w, d) * 0.5);
+    const plinthH = 0.04;
+    const bodyH = Math.max(0.22, h - plinthH);
+    addCyl(g, rad * 0.9, rad * 0.93, plinthH, 0, plinthH * 0.5, 0, bundle.metal, 24);
+    // Softly domed plush pouf body using LatheGeometry so top edge is upholstered rather than sharp
+    const rBevel = Math.min(0.065, rad * 0.24, bodyH * 0.26);
+    const pts: THREE.Vector2[] = [
+      new THREE.Vector2(0.001, 0),
+      new THREE.Vector2(rad - rBevel * 0.5, 0),
+      new THREE.Vector2(rad, rBevel * 0.45),
+      new THREE.Vector2(rad, bodyH - rBevel),
+      new THREE.Vector2(rad - rBevel * 0.25, bodyH - rBevel * 0.35),
+      new THREE.Vector2(rad - rBevel, bodyH),
+      new THREE.Vector2(0.001, bodyH + 0.012),
+    ];
+    const poufGeo = new THREE.LatheGeometry(pts, 32);
+    poufGeo.computeVertexNormals();
+    applyBoxMeterUVs(poufGeo);
+    const pouf = new THREE.Mesh(poufGeo, bundle.primary);
+    pouf.position.set(0, plinthH, 0);
+    pouf.castShadow = true;
+    pouf.receiveShadow = true;
+    g.add(pouf);
     if (shape.hasFluting) {
       for (let i = 0; i < 12; i++) {
         const ang = (i / 12) * Math.PI * 2;
@@ -963,9 +1206,9 @@ function buildChairModel(
           g,
           0.02,
           0.02,
-          bodyH - 0.03,
+          bodyH - rBevel * 1.2,
           Math.cos(ang) * (rad - 0.005),
-          plinthH + bodyH * 0.5,
+          plinthH + (bodyH - rBevel * 0.4) * 0.5,
           Math.sin(ang) * (rad - 0.005),
           bundle.primary,
           8,
@@ -978,52 +1221,88 @@ function buildChairModel(
 
   const isLounge = shape.silhouette === 'lounge_armchair';
   const seatH = isLounge ? Math.min(0.42, h * 0.48) : Math.min(0.47, h * 0.56);
-  const seatT = isLounge ? 0.11 : 0.055;
+  const seatT = isLounge ? 0.15 : 0.065;
   const backH = Math.max(0.24, h - seatH);
+  const isLowBase = isLounge && (shape.legStyle === 'plinth' || (shape.legHeightM !== undefined && shape.legHeightM <= 0.06));
 
-  buildLegs(
-    g,
-    w * 0.86,
-    d * 0.86,
-    seatH - seatT * 0.5,
-    shape.legStyle === 'floating' || shape.legStyle === 'plinth' ? 'tapered' : shape.legStyle,
-    bundle.metal
-  );
+  if (isLowBase) {
+    const glideH = 0.024;
+    const baseH = seatH - glideH;
+    for (const gx of [-w * 0.34, w * 0.34]) {
+      for (const gz of [-d * 0.34, d * 0.34]) {
+        addCyl(g, 0.026, 0.024, glideH, gx, glideH * 0.5, gz, bundle.metal, 10, false);
+      }
+    }
+    addRoundedBox(g, w * 0.94, baseH, d * 0.94, Math.min(0.08, baseH * 0.25), 0, glideH + baseH * 0.5, 0, bundle.primary);
+  } else {
+    buildLegs(
+      g,
+      w * 0.86,
+      d * 0.86,
+      seatH - seatT * 0.5,
+      shape.legStyle === 'floating' || shape.legStyle === 'plinth' ? 'tapered' : shape.legStyle,
+      bundle.metal,
+      1,
+      false
+    );
+    // Softly rounded upholstered seat cushion
+    addRoundedBox(g, w * 0.94, seatT, d * 0.9, Math.min(0.045, seatT * 0.42), 0, seatH, 0, bundle.primary);
+  }
 
-  // Upholstered seat cushion
-  addBox(g, w * 0.94, seatT, d * 0.9, 0, seatH, 0, bundle.primary);
-
-  // Ergonomic backrest
-  const back = addBox(
-    g,
-    w * 0.94,
-    backH,
-    isLounge ? 0.1 : 0.05,
-    0,
-    seatH + backH * 0.5,
-    -d * 0.42,
-    bundle.primary
-  );
-  back.rotation.x = isLounge ? -0.18 : -0.1;
+  // Softly rounded ergonomic backrest anchored cleanly into the rear of the seat
+  const backD = isLounge ? 0.16 : 0.068;
+  const backGeo = createSoftProfileExtrudeGeometry(w * 0.9, backH + 0.03, backD, {
+    rBotLeft: 0.03,
+    rBotRight: 0.03,
+    rTopLeft: Math.min(w * 0.24, backH * 0.36),
+    rTopRight: Math.min(w * 0.24, backH * 0.36),
+    bevelSize: isLounge ? 0.032 : 0.018,
+    bevelThickness: isLounge ? 0.045 : 0.022,
+    crown: isLounge ? 0.012 : 0.008,
+  });
+  const back = new THREE.Mesh(backGeo, bundle.primary);
+  back.position.set(0, seatH - 0.015 + (backH + 0.03) * 0.5, -d * 0.44 + backD * 0.5);
+  back.rotation.x = isLounge ? -0.14 : -0.09;
+  back.castShadow = true;
+  back.receiveShadow = true;
+  g.add(back);
 
   if (isLounge) {
-    // Padded side armrests + throw pillow accent
-    const armH = Math.max(0.16, backH * 0.54);
-    const armT = Math.min(0.09, w * 0.14);
+    const armH = Math.max(0.18, backH * 0.56);
+    const armT = Math.min(0.14, w * 0.17);
+    const armBottomY = isLowBase ? 0.024 : seatH - seatT * 0.4;
+    const armTotalH = seatH + armH - armBottomY;
+    const armGeo = createSoftProfileExtrudeGeometry(armT, armTotalH, d * 0.88, {
+      rBotLeft: 0.02,
+      rBotRight: 0.02,
+      rTopLeft: armT * 0.4,
+      rTopRight: armT * 0.4,
+      bevelSize: Math.min(0.03, armT * 0.22),
+      bevelThickness: 0.045,
+      topTaper: armT * 0.05,
+      crown: 0.01,
+    });
     for (const sx of [-1, 1]) {
-      addBox(
-        g,
-        armT,
-        armH,
-        d * 0.82,
-        sx * (w * 0.47 - armT * 0.5),
-        seatH + armH * 0.5,
-        -d * 0.02,
-        bundle.primary
-      );
+      const arm = new THREE.Mesh(armGeo, bundle.primary);
+      arm.position.set(sx * (w * 0.5 - armT * 0.5), armBottomY + armTotalH * 0.5, -d * 0.02);
+      arm.castShadow = true;
+      arm.receiveShadow = true;
+      g.add(arm);
     }
-    const accent = addBox(g, w * 0.46, 0.22, 0.09, 0, seatH + 0.15, -d * 0.24, bundle.secondary);
-    accent.rotation.x = -0.24;
+    if (spec && hasColorContrast(spec.primaryHex, spec.secondaryHex) && shape.hasTopContrast) {
+      const accent = addRoundedBox(
+        g,
+        w * 0.44,
+        0.24,
+        0.1,
+        0.042,
+        0,
+        seatH + 0.14,
+        -d * 0.2,
+        bundle.secondary
+      );
+      accent.rotation.x = -0.22;
+    }
   }
 }
 
@@ -1033,77 +1312,330 @@ function buildSofaModel(
   h: number,
   d: number,
   shape: VariantShapeSpec,
-  bundle: VariantMaterialBundle
+  bundle: VariantMaterialBundle,
+  spec?: ObjectVariantSpec
 ): void {
+  const isCorner = shape.silhouette === 'l_sectional';
+  const isLowPlush =
+    !isCorner &&
+    (shape.silhouette === 'low_modular' ||
+      shape.legStyle === 'plinth' ||
+      (shape.legHeightM !== undefined && shape.legHeightM <= 0.06));
+
+  const cols = Math.max(
+    1,
+    Math.min(4, Math.round(shape.columns || (w <= 1.5 ? 1 : w <= 2.55 ? 2 : 3)))
+  );
+  const backZ = -d * 0.5;
+  const showThrowPillows =
+    Boolean(spec && hasColorContrast(spec.primaryHex, spec.secondaryHex)) &&
+    (isCorner || Boolean(shape.hasTopContrast));
+
+  // =========================================================================
+  // 1. LOW-PROFILE PLUSH / CLOUD MODULAR FLOOR SOFA
+  //    Deep monolithic rounded seat modules, chunky domed armrests flush with
+  //    seat fronts, plump asymmetric-shoulder back cushions, tiny dark glides,
+  //    and a compact rear support strictly hidden between the armrests.
+  // =========================================================================
+  if (isLowPlush) {
+    const glideH = 0.022;
+    const armW = THREE.MathUtils.clamp(w * 0.135, 0.18, 0.34);
+    const armH = THREE.MathUtils.clamp(h * 0.635, 0.4, Math.min(0.62, h * 0.72));
+    const armD = d;
+
+    const armTuck = 0.004;
+    const innerW = Math.max(0.42, w - armW * 2 - armTuck * 2);
+    const seatGap = 0.008;
+    const cushW = (innerW - seatGap * (cols - 1)) / cols;
+    const seatH = THREE.MathUtils.clamp(h * 0.465, 0.32, 0.44);
+    const seatTopY = glideH + seatH;
+    const seatD = Math.max(0.45, d - 0.02);
+
+    // Subtle hidden dark floor glides (gives crisp shadow gap without tall legs)
+    const glideInsetZ = Math.min(0.14, d * 0.18);
+    const glideXs = [-w * 0.5 + armW * 0.5, -innerW * 0.28, innerW * 0.28, w * 0.5 - armW * 0.5];
+    for (const gx of glideXs) {
+      for (const gz of [backZ + glideInsetZ, d * 0.5 - glideInsetZ]) {
+        addCyl(g, 0.028, 0.026, glideH, gx, glideH * 0.5, gz, bundle.metal, 10, false);
+      }
+    }
+
+    // Chunky, deeply rounded domed armrests aligned flush from back to front
+    const armGeo = createSoftProfileExtrudeGeometry(armW, armH, armD, {
+      rBotLeft: 0.024,
+      rBotRight: 0.024,
+      rTopLeft: Math.min(armW * 0.42, armH * 0.42),
+      rTopRight: Math.min(armW * 0.42, armH * 0.42),
+      bevelSize: Math.min(0.052, armW * 0.2, armH * 0.13),
+      bevelThickness: Math.min(0.075, armD * 0.09),
+      topTaper: armW * 0.075,
+      crown: 0.014,
+      bevelSegments: 5,
+      curveSegments: 14,
+    });
+    for (const sx of [-1, 1]) {
+      const armMesh = new THREE.Mesh(armGeo, bundle.primary);
+      armMesh.position.set(sx * (w * 0.5 - armW * 0.5), glideH + armH * 0.5, 0);
+      armMesh.castShadow = true;
+      armMesh.receiveShadow = true;
+      g.add(armMesh);
+    }
+
+    // Compact rear support bolster strictly INSIDE innerW and LOWER than back cushions
+    // (finishes the back cleanly without ever protruding above or behind the armrests)
+    const rearSupportD = Math.min(0.12, d * 0.12);
+    const rearSupportH = Math.max(0.28, (h - glideH) * 0.72);
+    addRoundedBox(
+      g,
+      Math.max(0.2, innerW - 0.02),
+      rearSupportH,
+      rearSupportD,
+      0.032,
+      0,
+      glideH + rearSupportH * 0.5,
+      backZ + rearSupportD * 0.5 + 0.005,
+      bundle.primary,
+      3
+    );
+
+    // Monolithic plush seat modules (YZ side-profile extruded along X for soft front knee-roll & tucked vertical seams)
+    const seatGeo = createSoftProfileExtrudeGeometry(seatD, seatH, cushW, {
+      rBotLeft: 0.02,
+      rBotRight: 0.026,
+      rTopLeft: 0.05,
+      rTopRight: Math.min(0.115, seatH * 0.4),
+      bevelSize: Math.min(0.036, seatH * 0.12),
+      bevelThickness: Math.min(0.046, cushW * 0.09),
+      crown: 0.015,
+      bevelSegments: 5,
+      curveSegments: 12,
+    });
+    seatGeo.rotateY(-Math.PI / 2);
+    seatGeo.computeVertexNormals();
+    applyBoxMeterUVs(seatGeo);
+
+    // Plump domed-shoulder back cushions resting snugly on seat modules
+    const backCushH = Math.max(0.28, h - seatTopY + 0.048);
+    const backCushD = THREE.MathUtils.clamp(d * 0.27, 0.2, 0.3);
+    const backCushY = seatTopY - 0.038 + backCushH * 0.5;
+    const backCushZ = backZ + rearSupportD * 0.8 + backCushD * 0.5;
+
+    for (let c = 0; c < cols; c++) {
+      const cx = -innerW * 0.5 + c * (cushW + seatGap) + cushW * 0.5;
+      const seatMesh = new THREE.Mesh(seatGeo, bundle.primary);
+      seatMesh.position.set(cx, glideH + seatH * 0.5, 0.01);
+      seatMesh.castShadow = true;
+      seatMesh.receiveShadow = true;
+      g.add(seatMesh);
+
+      const isLeftOuter = c === 0;
+      const isRightOuter = c === cols - 1;
+      const rOuter = Math.min(cushW * 0.32, backCushH * 0.58);
+      const rInner = Math.min(cushW * 0.1, backCushH * 0.18);
+      const bcGeo = createSoftProfileExtrudeGeometry(cushW, backCushH, backCushD, {
+        rBotLeft: 0.04,
+        rBotRight: 0.04,
+        rTopLeft: isLeftOuter ? rOuter : rInner,
+        rTopRight: isRightOuter ? rOuter : rInner,
+        bevelSize: Math.min(0.046, backCushH * 0.14, cushW * 0.12),
+        bevelThickness: Math.min(0.074, backCushD * 0.32),
+        topTaper: cushW * 0.04,
+        crown: 0.014,
+        bevelSegments: 5,
+        curveSegments: 14,
+      });
+      const bcMesh = new THREE.Mesh(bcGeo, bundle.primary);
+      bcMesh.position.set(cx, backCushY, backCushZ);
+      bcMesh.rotation.x = -0.09;
+      bcMesh.castShadow = true;
+      bcMesh.receiveShadow = true;
+      g.add(bcMesh);
+    }
+
+    if (showThrowPillows) {
+      for (const px of [-innerW * 0.36, innerW * 0.36]) {
+        const p = addRoundedBox(
+          g,
+          0.36,
+          0.32,
+          0.11,
+          0.048,
+          px,
+          seatTopY + 0.14,
+          backCushZ + backCushD * 0.5 + 0.04,
+          bundle.secondary,
+          3
+        );
+        p.rotation.set(-0.22, px < 0 ? 0.24 : -0.24, 0);
+      }
+    }
+    return;
+  }
+
+  // =========================================================================
+  // 2. STRAIGHT SOFA ON LEGS & L-SECTIONAL SOFA (softly rounded upholstery,
+  //    flush armrests, non-protruding backrest frame, optional accent pillows)
+  // =========================================================================
   const legH =
-    shape.legStyle === 'plinth' || shape.silhouette === 'low_modular'
+    shape.legStyle === 'plinth'
       ? 0.04
       : THREE.MathUtils.clamp(shape.legHeightM || 0.14, 0.04, 0.22);
-  const deckH = 0.17;
-  const seatCushH = 0.16;
+  const deckH = 0.16;
+  const seatCushH = 0.17;
   const seatTopY = legH + deckH + seatCushH;
-  const backH = Math.max(0.32, h - legH - deckH * 0.5);
-  const armW = Math.min(0.22, w * 0.09);
-  const cols = Math.max(2, Math.min(4, Math.round(shape.columns || 3)));
-  const isCorner = shape.silhouette === 'l_sectional';
-  const mainD = isCorner ? Math.min(d * 0.64, 1.02) : d;
-  const backZ = -d * 0.5;
+  const armW = THREE.MathUtils.clamp(w * 0.095, 0.14, 0.24);
+  const mainD = isCorner ? Math.min(d * 0.64, 1.04) : d;
+  const mainCenterZ = backZ + mainD * 0.5;
 
-  buildLegs(g, w - 0.08, mainD - 0.08, legH, shape.legStyle === 'floating' ? 'straight' : shape.legStyle, bundle.metal);
-  // Shift legs toward rear if L-sectional
+  buildLegs(
+    g,
+    w - 0.1,
+    mainD - 0.1,
+    legH,
+    shape.legStyle === 'floating' ? 'straight' : shape.legStyle,
+    bundle.metal,
+    cols
+  );
   if (isCorner) {
     g.children.forEach((ch) => {
-      ch.position.z += backZ + mainD * 0.5;
+      ch.position.z += mainCenterZ;
     });
   }
 
-  // Main sofa deck
-  addBox(g, w, deckH, mainD, 0, legH + deckH * 0.5, backZ + mainD * 0.5, bundle.primary);
+  // Softly beveled upholstered base deck
+  addRoundedBox(g, w, deckH, mainD, 0.032, 0, legH + deckH * 0.5, mainCenterZ, bundle.primary, 3);
 
-  // Seat cushions
-  const innerW = w - armW * 2;
-  const cushW = innerW / cols - 0.015;
+  const innerW = Math.max(0.42, w - armW * 2 - 0.008);
+  const seatGap = 0.01;
+  const cushW = (innerW - seatGap * (cols - 1)) / cols;
+  const backFrameD = 0.15;
+  const backFrameH = Math.max(0.3, (h - legH) * 0.78);
+  const backCushH = Math.max(0.28, h - seatTopY + 0.05);
+  const backCushD = Math.min(0.23, mainD * 0.24);
+
+  // Back frame strictly between armrests so it never sticks up as sharp corner towers
+  addRoundedBox(
+    g,
+    innerW + 0.02,
+    backFrameH,
+    backFrameD,
+    0.042,
+    0,
+    legH + backFrameH * 0.5,
+    backZ + backFrameD * 0.5,
+    bundle.primary,
+    3
+  );
+
+  // Rounded armrests aligned flush from backZ to front of main seat deck
+  const armH = Math.max(0.34, seatTopY - legH + 0.15);
+  const armLeftGeo = createSoftProfileExtrudeGeometry(armW, armH, mainD, {
+    rBotLeft: 0.02,
+    rBotRight: 0.02,
+    rTopLeft: Math.min(armW * 0.36, 0.065),
+    rTopRight: Math.min(armW * 0.36, 0.065),
+    bevelSize: Math.min(0.032, armW * 0.18),
+    bevelThickness: 0.045,
+    crown: 0.008,
+    bevelSegments: 4,
+    curveSegments: 10,
+  });
+  const leftArm = new THREE.Mesh(armLeftGeo, bundle.primary);
+  leftArm.position.set(-w * 0.5 + armW * 0.5, legH + armH * 0.5, mainCenterZ);
+  leftArm.castShadow = true;
+  leftArm.receiveShadow = true;
+  g.add(leftArm);
+
+  const rightArmD = isCorner ? Math.max(mainD, d * 0.65) : mainD;
+  const armRightGeo =
+    Math.abs(rightArmD - mainD) < 0.01
+      ? armLeftGeo
+      : createSoftProfileExtrudeGeometry(armW, armH, rightArmD, {
+          rBotLeft: 0.02,
+          rBotRight: 0.02,
+          rTopLeft: Math.min(armW * 0.36, 0.065),
+          rTopRight: Math.min(armW * 0.36, 0.065),
+          bevelSize: Math.min(0.032, armW * 0.18),
+          bevelThickness: 0.045,
+          crown: 0.008,
+          bevelSegments: 4,
+          curveSegments: 10,
+        });
+  const rightArm = new THREE.Mesh(armRightGeo, bundle.primary);
+  rightArm.position.set(w * 0.5 - armW * 0.5, legH + armH * 0.5, backZ + rightArmD * 0.5);
+  rightArm.castShadow = true;
+  rightArm.receiveShadow = true;
+  g.add(rightArm);
+
+  // Plump rounded seat cushions (aligned flush with deck & armrests — zero overhang notch) + domed back cushions
   for (let c = 0; c < cols; c++) {
-    const cx = -innerW * 0.5 + (c + 0.5) * (innerW / cols);
+    const cx = -innerW * 0.5 + c * (cushW + seatGap) + cushW * 0.5;
     const isChaise = isCorner && c === cols - 1;
-    const cd = isChaise ? d - 0.14 : mainD - 0.14;
+    const seatD = isChaise ? Math.max(0.5, d - backFrameD) : Math.max(0.45, mainD - backFrameD);
+    const seatCenterZ = backZ + backFrameD + seatD * 0.5;
+
     if (isChaise) {
-      addBox(g, cushW + armW * 0.5, deckH, d, cx + armW * 0.25, legH + deckH * 0.5, 0, bundle.primary);
+      // Chaise lower deck extension + front legs
+      addRoundedBox(g, cushW + armW * 0.5, deckH, d, 0.032, cx + armW * 0.25, legH + deckH * 0.5, 0, bundle.primary, 3);
+      if (legH > 0.03) {
+        addCyl(g, 0.018, 0.014, legH, cx - cushW * 0.34, legH * 0.5, d * 0.5 - 0.1, bundle.metal, 12);
+        addCyl(g, 0.018, 0.014, legH, cx + cushW * 0.34, legH * 0.5, d * 0.5 - 0.1, bundle.metal, 12);
+      }
     }
-    addBox(
+
+    addRoundedBox(
       g,
       cushW,
       seatCushH,
-      cd,
+      seatD,
+      Math.min(0.058, seatCushH * 0.38),
       cx,
-      legH + deckH + seatCushH * 0.5,
-      backZ + 0.16 + cd * 0.5,
-      bundle.primary
+      legH + deckH + seatCushH * 0.5 - 0.004,
+      seatCenterZ,
+      bundle.primary,
+      4
     );
-    // Backrest cushion
-    const bc = addBox(
-      g,
-      cushW - 0.02,
-      Math.max(0.26, h - seatTopY + 0.04),
-      0.18,
-      cx,
-      seatTopY + (h - seatTopY) * 0.45,
-      backZ + 0.22,
-      bundle.primary
-    );
-    bc.rotation.x = -0.14;
+
+    const isLeftOuter = c === 0;
+    const isRightOuter = c === cols - 1;
+    const rOuter = Math.min(cushW * 0.26, backCushH * 0.44);
+    const rInner = Math.min(cushW * 0.09, backCushH * 0.16);
+    const bcGeo = createSoftProfileExtrudeGeometry(cushW - 0.008, backCushH, backCushD, {
+      rBotLeft: 0.036,
+      rBotRight: 0.036,
+      rTopLeft: isLeftOuter ? rOuter : rInner,
+      rTopRight: isRightOuter ? rOuter : rInner,
+      bevelSize: Math.min(0.04, backCushH * 0.13),
+      bevelThickness: Math.min(0.06, backCushD * 0.3),
+      crown: 0.01,
+      bevelSegments: 4,
+      curveSegments: 12,
+    });
+    const bc = new THREE.Mesh(bcGeo, bundle.primary);
+    bc.position.set(cx, seatTopY - 0.025 + backCushH * 0.5, backZ + backFrameD * 0.8 + backCushD * 0.5);
+    bc.rotation.x = -0.12;
+    bc.castShadow = true;
+    bc.receiveShadow = true;
+    g.add(bc);
   }
 
-  // Back frame & side armrests
-  addBox(g, w, backH, 0.18, 0, legH + backH * 0.5, backZ + 0.09, bundle.primary);
-  const armH = Math.max(0.32, seatTopY - legH + 0.16);
-  addBox(g, armW, armH, mainD, -w * 0.5 + armW * 0.5, legH + armH * 0.5, backZ + mainD * 0.5, bundle.primary);
-  addBox(g, armW, armH, isCorner ? d * 0.65 : mainD, w * 0.5 - armW * 0.5, legH + armH * 0.5, backZ + (isCorner ? d * 0.325 : mainD * 0.5), bundle.primary);
-
-  // Contrasting accent throw pillows
-  for (const px of [-innerW * 0.36, innerW * 0.34]) {
-    const p = addBox(g, 0.34, 0.30, 0.10, px, seatTopY + 0.14, backZ + 0.36, bundle.secondary);
-    p.rotation.set(-0.22, px < 0 ? 0.26 : -0.22, 0);
+  // Soft rounded contrasting accent throw pillows ONLY when sofa actually has a contrasting secondary color
+  if (showThrowPillows) {
+    for (const px of [-innerW * 0.36, innerW * 0.34]) {
+      const p = addRoundedBox(
+        g,
+        0.36,
+        0.32,
+        0.11,
+        0.046,
+        px,
+        seatTopY + 0.14,
+        backZ + backFrameD + backCushD + 0.04,
+        bundle.secondary,
+        3
+      );
+      p.rotation.set(-0.22, px < 0 ? 0.26 : -0.22, 0);
+    }
   }
 }
 
@@ -1113,34 +1645,158 @@ function buildBedModel(
   h: number,
   d: number,
   shape: VariantShapeSpec,
-  bundle: VariantMaterialBundle
+  bundle: VariantMaterialBundle,
+  ownedMaterials: THREE.Material[],
+  spec?: ObjectVariantSpec
 ): void {
-  const legH = shape.legStyle === 'plinth' ? 0.04 : 0.11;
-  const frameH = 0.22;
-  const headH = Math.max(0.85, h);
-  const headZ = -d * 0.5 + 0.06;
+  const isWoodFrame = shape.silhouette === 'wood_frame_bed';
+  const isWinged = shape.silhouette === 'tall_winged_bed';
+  const legH =
+    shape.legStyle === 'plinth'
+      ? 0.04
+      : isWoodFrame
+        ? THREE.MathUtils.clamp(shape.legHeightM || 0.18, 0.1, 0.26)
+        : THREE.MathUtils.clamp(shape.legHeightM || 0.1, 0.04, 0.18);
+  const frameH = isWoodFrame ? 0.16 : 0.23;
+  const headH = Math.max(isWinged ? 1.15 : 0.88, h);
+  const headT = isWoodFrame ? 0.055 : 0.12;
+  const headZ = -d * 0.5 + headT * 0.5;
 
-  buildLegs(g, w - 0.12, d - 0.12, legH, shape.legStyle === 'floating' ? 'straight' : shape.legStyle, bundle.metal);
-  // Headboard
-  addBox(g, w + 0.08, headH - legH * 0.5, 0.11, 0, legH * 0.5 + (headH - legH * 0.5) * 0.5, headZ, bundle.primary);
-  if (shape.hasFluting) {
-    const panels = Math.max(4, Math.min(10, Math.round(w / 0.24)));
-    const pw = (w + 0.02) / panels - 0.012;
-    for (let i = 0; i < panels; i++) {
-      const px = -(w + 0.02) * 0.5 + (i + 0.5) * ((w + 0.02) / panels);
-      addBox(g, pw, headH - 0.26, 0.03, px, 0.24 + (headH - 0.26) * 0.5, headZ + 0.06, bundle.primary, false);
+  // Use neutral soft linen for bedding when primary & secondary are nearly identical
+  let beddingMat: THREE.Material = bundle.secondary;
+  if (spec && !hasColorContrast(spec.primaryHex, spec.secondaryHex)) {
+    const linenMat = new THREE.MeshStandardMaterial({
+      color: 0xf2eee7,
+      roughness: 0.9,
+      metalness: 0.02,
+      envMapIntensity: 0.2,
+    });
+    ownedMaterials.push(linenMat);
+    beddingMat = linenMat;
+  }
+
+  buildLegs(
+    g,
+    w - 0.1,
+    d - 0.1,
+    legH,
+    shape.legStyle === 'floating' ? 'straight' : shape.legStyle,
+    isWoodFrame ? bundle.primary : bundle.metal,
+    2,
+    false
+  );
+
+  if (isWoodFrame) {
+    // Sleek wooden headboard with corner stiles reaching the floor + horizontal top/bottom rails or vertical slats
+    const postT = 0.048;
+    addBox(g, postT, headH, headT, -w * 0.5 + postT * 0.5, headH * 0.5, headZ, bundle.primary);
+    addBox(g, postT, headH, headT, w * 0.5 - postT * 0.5, headH * 0.5, headZ, bundle.primary);
+    addBox(g, w - postT * 2, 0.055, headT, 0, headH - 0.028, headZ, bundle.primary);
+    addBox(g, w - postT * 2, 0.055, headT, 0, legH + frameH, headZ, bundle.primary);
+    const panelH = Math.max(0.24, headH - (legH + frameH) - 0.055);
+    const panelCy = legH + frameH + 0.028 + panelH * 0.5;
+    if (shape.hasFluting) {
+      const slats = Math.max(6, Math.min(16, Math.round(w / 0.12)));
+      for (let i = 0; i < slats; i++) {
+        const sx = -(w - postT * 2) * 0.5 + ((i + 0.5) * (w - postT * 2)) / slats;
+        addBox(g, 0.032, panelH, headT * 0.65, sx, panelCy, headZ, bundle.primary);
+      }
+    } else {
+      addRoundedBox(g, w - postT * 2, panelH, headT * 0.72, 0.012, 0, panelCy, headZ, bundle.primary, 2);
+    }
+  } else {
+    // Plush upholstered headboard grounded cleanly to base
+    const headBaseY = shape.legStyle === 'plinth' ? 0.02 : legH * 0.4;
+    const headBodyH = headH - headBaseY;
+    addRoundedBox(
+      g,
+      w,
+      headBodyH,
+      headT,
+      0.042,
+      0,
+      headBaseY + headBodyH * 0.5,
+      headZ,
+      bundle.primary,
+      4
+    );
+
+    if (shape.hasFluting) {
+      const panels = Math.max(4, Math.min(10, Math.round(w / 0.24)));
+      const pw = (w - 0.06) / panels - 0.012;
+      for (let i = 0; i < panels; i++) {
+        const px = -(w - 0.06) * 0.5 + (i + 0.5) * ((w - 0.06) / panels);
+        addRoundedBox(
+          g,
+          pw,
+          headBodyH - 0.18,
+          0.04,
+          0.018,
+          px,
+          headBaseY + 0.14 + (headBodyH - 0.18) * 0.5,
+          headZ + headT * 0.5 + 0.012,
+          bundle.primary,
+          2,
+          false
+        );
+      }
+    }
+
+    if (isWinged) {
+      const wingD = Math.min(0.26, d * 0.14);
+      const wingT = 0.085;
+      for (const sx of [-1, 1]) {
+        addRoundedBox(
+          g,
+          wingT,
+          headBodyH * 0.96,
+          wingD,
+          0.034,
+          sx * (w * 0.5 - wingT * 0.5),
+          headBaseY + headBodyH * 0.48,
+          headZ + wingD * 0.5 - 0.01,
+          bundle.primary,
+          3
+        );
+      }
     }
   }
-  // Frame & mattress
-  addBox(g, w, frameH, d - 0.08, 0, legH + frameH * 0.5, 0.04, bundle.primary);
-  const mattY = legH + frameH + 0.1;
-  addBox(g, w - 0.06, 0.2, d - 0.14, 0, mattY, 0.04, bundle.secondary);
+
+  // Frame, softly rounded mattress, duvet throw & plump pillows
+  const bodyD = d - headT;
+  const bodyCz = headT * 0.5;
+  addRoundedBox(g, w, frameH, bodyD, isWoodFrame ? 0.014 : 0.03, 0, legH + frameH * 0.5, bodyCz, bundle.primary, 3);
+  const mattH = 0.22;
+  const mattY = legH + frameH + mattH * 0.46;
+  addRoundedBox(g, w - 0.07, mattH, bodyD - 0.08, 0.055, 0, mattY, bodyCz, beddingMat, 4);
   // Folded throw runner at foot
-  addBox(g, w + 0.02, 0.06, 0.52, 0, mattY + 0.11, d * 0.5 - 0.34, bundle.primary);
-  // Paired pillows
-  for (const px of [-w * 0.24, w * 0.24]) {
-    const p = addBox(g, w * 0.38, 0.16, 0.36, px, mattY + 0.16, headZ + 0.28, bundle.secondary);
-    p.rotation.x = -0.2;
+  addRoundedBox(
+    g,
+    w - 0.03,
+    0.065,
+    Math.min(0.56, bodyD * 0.3),
+    0.028,
+    0,
+    mattY + mattH * 0.5 + 0.01,
+    d * 0.5 - Math.min(0.32, bodyD * 0.17),
+    bundle.primary,
+    3
+  );
+  // Paired soft pillows
+  for (const px of [-w * 0.23, w * 0.23]) {
+    const p = addRoundedBox(
+      g,
+      w * 0.37,
+      0.16,
+      0.38,
+      0.068,
+      px,
+      mattY + mattH * 0.5 + 0.065,
+      headZ + headT * 0.5 + 0.22,
+      beddingMat,
+      3
+    );
+    p.rotation.x = -0.22;
   }
 }
 
@@ -1150,7 +1806,8 @@ function buildLightingModel(
   h: number,
   d: number,
   shape: VariantShapeSpec,
-  bundle: VariantMaterialBundle
+  bundle: VariantMaterialBundle,
+  spec?: ObjectVariantSpec
 ): void {
   if (shape.silhouette === 'linear_pendant') {
     const barW = Math.max(0.55, w);
@@ -1166,13 +1823,25 @@ function buildLightingModel(
   }
 
   if (shape.silhouette === 'globe_pendant') {
-    const globeR = Math.max(0.11, Math.min(0.24, Math.min(w, d) * 0.42));
-    const cordH = Math.max(0.22, h - globeR * 2 - 0.02);
-    addCyl(g, 0.055, 0.055, 0.02, 0, h - 0.01, 0, bundle.metal, 18);
-    addCyl(g, 0.005, 0.005, cordH, 0, globeR * 2 + cordH * 0.5, 0, bundle.metal, 8, false);
-    const globe = new THREE.Mesh(new THREE.SphereGeometry(globeR, 22, 16), bundle.emissiveWarm);
-    globe.position.set(0, globeR, 0);
-    g.add(globe);
+    const cols = Math.max(1, Math.min(4, Math.round(shape.columns || 1)));
+    const canopyW = cols > 1 ? Math.max(0.32, w * 0.78) : 0.11;
+    if (cols > 1) {
+      addBox(g, canopyW, 0.024, 0.07, 0, h - 0.012, 0, bundle.metal);
+    } else {
+      addCyl(g, 0.055, 0.055, 0.02, 0, h - 0.01, 0, bundle.metal, 18);
+    }
+    const maxGlobeR = cols > 1 ? Math.min(0.14, (w / cols) * 0.36) : Math.min(0.24, Math.min(w, d) * 0.42);
+    const globeR = Math.max(0.075, maxGlobeR);
+    for (let c = 0; c < cols; c++) {
+      const gx = cols === 1 ? 0 : -w * 0.36 + (c * (w * 0.72)) / (cols - 1);
+      const dropOffset = cols > 1 ? (c % 2) * 0.08 : 0;
+      const globeY = globeR + dropOffset;
+      const cordH = Math.max(0.16, h - globeY - globeR - 0.015);
+      addCyl(g, 0.004, 0.004, cordH, gx, globeY + globeR + cordH * 0.5, 0, bundle.metal, 8, false);
+      const globe = new THREE.Mesh(new THREE.SphereGeometry(globeR, 22, 16), bundle.emissiveWarm);
+      globe.position.set(gx, globeY, 0);
+      g.add(globe);
+    }
     return;
   }
 
@@ -1190,19 +1859,61 @@ function buildLightingModel(
     return;
   }
 
-  // Floor lamps: arc_floor_lamp / tripod_shade
+  // Floor lamps: true curved arc_floor_lamp OR splayed 3-leg tripod_shade / standing lamp
   const lampH = Math.max(1.2, h);
+  const shadeR = Math.max(0.14, Math.min(0.26, Math.min(w, d) * 0.44));
+  const text = `${spec?.label ?? ''} ${spec?.subtitle ?? ''}`.toLowerCase();
+  const isTripod =
+    shape.silhouette === 'tripod_shade' &&
+    (shape.legStyle === 'tapered' || /треног|триног|tripod/i.test(text));
+
+  if (shape.silhouette === 'arc_floor_lamp') {
+    const baseR = Math.max(0.15, Math.min(0.24, Math.min(w, d) * 0.4));
+    const reachZ = Math.min(0.45, Math.max(0.24, d * 0.52));
+    addCyl(g, baseR, baseR * 1.04, 0.055, 0, 0.0275, -reachZ * 0.45, bundle.metal, 24);
+
+    // Smooth curved metallic arc stem using TubeGeometry
+    const curve = new THREE.QuadraticBezierCurve3(
+      new THREE.Vector3(0, 0.05, -reachZ * 0.45),
+      new THREE.Vector3(0, lampH * 1.06, -reachZ * 0.42),
+      new THREE.Vector3(0, lampH - 0.16, reachZ * 0.55)
+    );
+    const stemGeo = new THREE.TubeGeometry(curve, 24, 0.011, 10, false);
+    const stem = new THREE.Mesh(stemGeo, bundle.metal);
+    stem.castShadow = true;
+    g.add(stem);
+
+    const shadeZ = reachZ * 0.55;
+    addCyl(g, shadeR * 0.42, shadeR, 0.24, 0, lampH - 0.24, shadeZ, bundle.primaryDoubleSide, 24);
+    addCyl(g, shadeR * 0.55, shadeR * 0.55, 0.02, 0, lampH - 0.34, shadeZ, bundle.emissiveWarm, 18, false);
+    return;
+  }
+
+  if (isTripod) {
+    const collarY = lampH - 0.34;
+    const footR = Math.max(0.2, Math.min(0.32, Math.min(w, d) * 0.46));
+    addCyl(g, 0.032, 0.032, 0.04, 0, collarY, 0, bundle.metal, 16);
+    for (let i = 0; i < 3; i++) {
+      const ang = (i / 3) * Math.PI * 2 + Math.PI / 6;
+      const start = new THREE.Vector3(Math.cos(ang) * footR, 0, Math.sin(ang) * footR);
+      const end = new THREE.Vector3(Math.cos(ang) * 0.02, collarY, Math.sin(ang) * 0.02);
+      const legLen = start.distanceTo(end);
+      const mid = start.clone().add(end).multiplyScalar(0.5);
+      const legMesh = addCyl(g, 0.012, 0.018, legLen, mid.x, mid.y, mid.z, bundle.metal, 12);
+      legMesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), end.clone().sub(start).normalize());
+    }
+    addCyl(g, 0.01, 0.01, 0.18, 0, collarY + 0.09, 0, bundle.metal, 10);
+    addCyl(g, shadeR * 0.78, shadeR, 0.28, 0, lampH - 0.16, 0, bundle.primaryDoubleSide, 26);
+    addCyl(g, shadeR * 0.55, shadeR * 0.55, 0.02, 0, lampH - 0.27, 0, bundle.emissiveWarm, 18, false);
+    return;
+  }
+
+  // Standard standing floor lamp
   const baseR = Math.max(0.14, Math.min(0.24, Math.min(w, d) * 0.42));
   addCyl(g, baseR, baseR * 1.04, 0.032, 0, 0.016, 0, bundle.metal, 24);
   addCyl(g, 0.012, 0.015, lampH - 0.22, 0, (lampH - 0.22) * 0.5 + 0.03, 0, bundle.metal, 12);
-  const shadeR = Math.max(0.14, Math.min(0.26, Math.min(w, d) * 0.46));
-  const shadeZ = shape.silhouette === 'arc_floor_lamp' ? 0.24 : 0;
-  if (shape.silhouette === 'arc_floor_lamp') {
-    const boom = addCyl(g, 0.009, 0.011, 0.32, 0, lampH - 0.14, 0.12, bundle.metal, 10);
-    boom.rotation.x = Math.PI * 0.38;
-  }
-  addCyl(g, shadeR * 0.72, shadeR, 0.26, 0, lampH - 0.15, shadeZ, bundle.primaryDoubleSide, 24);
-  addCyl(g, shadeR * 0.55, shadeR * 0.55, 0.02, 0, lampH - 0.25, shadeZ, bundle.emissiveWarm, 18, false);
+  addCyl(g, shadeR * 0.72, shadeR, 0.26, 0, lampH - 0.15, 0, bundle.primaryDoubleSide, 24);
+  addCyl(g, shadeR * 0.55, shadeR * 0.55, 0.02, 0, lampH - 0.25, 0, bundle.emissiveWarm, 18, false);
 }
 
 function createArchMirrorGeometry(w: number, h: number, depth: number): THREE.ExtrudeGeometry {
@@ -1231,34 +1942,39 @@ function buildArtModel(
   h: number,
   shape: VariantShapeSpec,
   bundle: VariantMaterialBundle,
-  ownedMaterials: THREE.Material[]
+  ownedMaterials: THREE.Material[],
+  isMirror = false
 ): void {
   const frameT = 0.022;
   const depth = 0.026;
+  const useMirrorSurface =
+    isMirror || shape.silhouette === 'round_mirror' || shape.silhouette === 'arch_mirror';
 
-  if (shape.silhouette === 'round_mirror' || shape.silhouette === 'arch_mirror') {
-    const mirrorGlassMat = new THREE.MeshStandardMaterial({
+  let mirrorGlassMat: THREE.MeshStandardMaterial | null = null;
+  if (useMirrorSurface) {
+    mirrorGlassMat = new THREE.MeshStandardMaterial({
       color: 0xdce4ea,
       roughness: 0.06,
       metalness: 0.94,
       envMapIntensity: 1.45,
     });
     ownedMaterials.push(mirrorGlassMat);
+  }
 
-    if (shape.silhouette === 'round_mirror') {
-      const rad = Math.max(0.28, Math.min(w, h) * 0.5);
-      if (shape.hasBacklight) {
-        const halo = addCyl(g, rad + 0.024, rad + 0.024, 0.01, 0, rad, -0.01, bundle.emissiveWarm, 36, false);
-        halo.rotation.x = Math.PI / 2;
-      }
-      const frame = addCyl(g, rad + 0.016, rad + 0.016, depth, 0, rad, 0, bundle.metal, 36);
-      frame.rotation.x = Math.PI / 2;
-      const face = addCyl(g, rad - 0.004, rad - 0.004, depth + 0.004, 0, rad, 0.004, mirrorGlassMat, 36, false);
-      face.rotation.x = Math.PI / 2;
-      return;
+  if (shape.silhouette === 'round_mirror' && mirrorGlassMat) {
+    const rad = Math.max(0.12, Math.min(w, h) * 0.5);
+    if (shape.hasBacklight) {
+      const halo = addCyl(g, rad + 0.024, rad + 0.024, 0.01, 0, rad, -0.01, bundle.emissiveWarm, 36, false);
+      halo.rotation.x = Math.PI / 2;
     }
+    const frame = addCyl(g, rad + 0.016, rad + 0.016, depth, 0, rad, 0, bundle.metal, 36);
+    frame.rotation.x = Math.PI / 2;
+    const face = addCyl(g, rad - 0.004, rad - 0.004, depth + 0.004, 0, rad, 0.004, mirrorGlassMat, 36, false);
+    face.rotation.x = Math.PI / 2;
+    return;
+  }
 
-    // Arched mirror with slim perimeter frame + optional warm LED contour backlight
+  if (shape.silhouette === 'arch_mirror' && mirrorGlassMat) {
     if (shape.hasBacklight) {
       const haloGeo = createArchMirrorGeometry(w + 0.024, h + 0.024, 0.01);
       const haloMesh = new THREE.Mesh(haloGeo, bundle.emissiveWarm);
@@ -1272,8 +1988,8 @@ function buildArtModel(
     g.add(frameMesh);
 
     const glassGeo = createArchMirrorGeometry(
-      Math.max(0.18, w - frameT * 1.8),
-      Math.max(0.24, h - frameT * 1.8),
+      Math.max(0.12, w - frameT * 1.8),
+      Math.max(0.16, h - frameT * 1.8),
       0.01
     );
     const glassMesh = new THREE.Mesh(glassGeo, mirrorGlassMat);
@@ -1282,16 +1998,651 @@ function buildArtModel(
     return;
   }
 
-  // Framed artwork / photo (uses user's actual uploaded photo when available!)
+  // Rectangular framed mirror OR framed artwork / photo
   addBox(g, w, frameT, depth, 0, h - frameT * 0.5, 0, bundle.metal);
   addBox(g, w, frameT, depth, 0, frameT * 0.5, 0, bundle.metal);
   addBox(g, frameT, h - frameT * 2, depth, -w * 0.5 + frameT * 0.5, h * 0.5, 0, bundle.metal);
   addBox(g, frameT, h - frameT * 2, depth, w * 0.5 - frameT * 0.5, h * 0.5, 0, bundle.metal);
 
-  const canvasMat = bundle.photoArt ?? bundle.primary;
-  addBox(g, w - frameT * 1.9, h - frameT * 1.9, 0.012, 0, h * 0.5, 0.004, canvasMat, false);
+  const surfaceMat = useMirrorSurface && mirrorGlassMat ? mirrorGlassMat : (bundle.photoArt ?? bundle.primary);
+  addBox(g, w - frameT * 1.9, h - frameT * 1.9, 0.012, 0, h * 0.5, 0.004, surfaceMat, false);
   if (shape.hasBacklight) {
     addBox(g, w - 0.04, h - 0.04, 0.008, 0, h * 0.5, -0.012, bundle.emissiveWarm, false);
+  }
+}
+
+/**
+ * Builds an arbitrary 3D object directly from Gemini-synthesized normalized primitives (`spec.parts`).
+ * Preserves true circularity for front-facing portholes/dials/rings (never squashing circles into ovals),
+ * bakes primitive axis orientation cleanly so optional Euler rotations never conflict, and grounds
+ * floor-standing assemblies flush at y = 0.
+ */
+function buildCustomPartsModel(
+  g: THREE.Group,
+  w: number,
+  h: number,
+  d: number,
+  parts: CustomPartSpec[],
+  bundle: VariantMaterialBundle,
+  ownedMaterials: THREE.Material[]
+): void {
+  const darkMat = new THREE.MeshStandardMaterial({
+    color: 0x181b1a,
+    roughness: 0.78,
+    metalness: 0.08,
+    envMapIntensity: 0.35,
+  });
+  ownedMaterials.push(darkMat);
+
+  let defaultGlassMat: THREE.Material | null = null;
+  const customMatCache = new Map<string, THREE.Material>();
+
+  const resolvePartMaterial = (part: CustomPartSpec): THREE.Material => {
+    const hex = part.colorHex && /^#[0-9a-fA-F]{6}$/.test(part.colorHex) ? part.colorHex.toLowerCase() : '';
+    if (hex) {
+      const cacheKey = `${part.mat}:${hex}`;
+      const cached = customMatCache.get(cacheKey);
+      if (cached) return cached;
+
+      let mat: THREE.MeshStandardMaterial;
+      if (part.mat === 'glass') {
+        mat = new THREE.MeshStandardMaterial({
+          color: new THREE.Color(hex),
+          roughness: 0.08,
+          metalness: 0.22,
+          transparent: true,
+          opacity: 0.62,
+          envMapIntensity: 1.5,
+          depthWrite: false,
+          side: THREE.DoubleSide,
+        });
+      } else if (part.mat === 'emissive') {
+        mat = new THREE.MeshStandardMaterial({
+          color: new THREE.Color(hex),
+          emissive: new THREE.Color(hex),
+          emissiveIntensity: 0.9,
+          roughness: 0.28,
+          metalness: 0.05,
+        });
+      } else if (part.mat === 'metal') {
+        mat = new THREE.MeshStandardMaterial({
+          color: new THREE.Color(hex),
+          roughness: 0.28,
+          metalness: 0.82,
+          envMapIntensity: 1.15,
+        });
+      } else if (part.mat === 'dark') {
+        mat = new THREE.MeshStandardMaterial({
+          color: new THREE.Color(hex),
+          roughness: 0.62,
+          metalness: 0.14,
+          envMapIntensity: 0.5,
+        });
+      } else {
+        mat = new THREE.MeshStandardMaterial({
+          color: new THREE.Color(hex),
+          roughness: 0.56,
+          metalness: 0.05,
+          envMapIntensity: 0.65,
+        });
+      }
+      customMatCache.set(cacheKey, mat);
+      ownedMaterials.push(mat);
+      return mat;
+    }
+
+    if (part.mat === 'secondary') return bundle.secondary;
+    if (part.mat === 'metal') return bundle.metal;
+    if (part.mat === 'emissive') return bundle.emissiveWarm;
+    if (part.mat === 'dark') return darkMat;
+    if (part.mat === 'glass') {
+      if (!defaultGlassMat) {
+        defaultGlassMat = createGlassMat(bundle);
+        if (!bundle.glass) ownedMaterials.push(defaultGlassMat);
+      }
+      return defaultGlassMat;
+    }
+    return bundle.primary;
+  };
+
+  const shouldStayCircular = (dimA: number, dimB: number, normA: number, normB: number): boolean => {
+    if (Math.abs(normA - normB) <= 0.03) return true;
+    const ratio = Math.max(dimA, dimB) / Math.max(0.001, Math.min(dimA, dimB));
+    return ratio <= 1.35;
+  };
+
+  for (const part of parts) {
+    const dimX = Math.max(0.004, part.sx * w);
+    const dimY = Math.max(0.004, part.sy * h);
+    const dimZ = Math.max(0.004, part.sz * d);
+    const posX = part.x * w;
+    const posY = part.y * h;
+    const posZ = part.z * d;
+    const axis = part.axis ?? (part.kind === 'torus' ? 'z' : 'y');
+    const mat = resolvePartMaterial(part);
+    const castShadow = part.mat !== 'glass' && part.mat !== 'emissive';
+
+    let geo: THREE.BufferGeometry;
+    let scaleX = 1;
+    let scaleY = 1;
+    let scaleZ = 1;
+
+    if (part.kind === 'cylinder') {
+      if (axis === 'z') {
+        const circular = shouldStayCircular(dimX, dimY, part.sx, part.sy);
+        if (circular) {
+          const r = Math.max(0.003, Math.min(dimX, dimY) * 0.5);
+          geo = new THREE.CylinderGeometry(r, r, dimZ, 28);
+        } else {
+          geo = new THREE.CylinderGeometry(0.5, 0.5, dimZ, 28);
+          scaleX = dimX;
+          scaleY = dimY;
+        }
+        geo.rotateX(Math.PI / 2);
+      } else if (axis === 'x') {
+        const circular = shouldStayCircular(dimY, dimZ, part.sy, part.sz);
+        if (circular) {
+          const r = Math.max(0.003, Math.min(dimY, dimZ) * 0.5);
+          geo = new THREE.CylinderGeometry(r, r, dimX, 28);
+        } else {
+          geo = new THREE.CylinderGeometry(0.5, 0.5, dimX, 28);
+          scaleY = dimY;
+          scaleZ = dimZ;
+        }
+        geo.rotateZ(Math.PI / 2);
+      } else {
+        const circular = shouldStayCircular(dimX, dimZ, part.sx, part.sz);
+        if (circular) {
+          const r = Math.max(0.003, Math.min(dimX, dimZ) * 0.5);
+          geo = new THREE.CylinderGeometry(r, r, dimY, 28);
+        } else {
+          geo = new THREE.CylinderGeometry(0.5, 0.5, dimY, 28);
+          scaleX = dimX;
+          scaleZ = dimZ;
+        }
+      }
+    } else if (part.kind === 'torus') {
+      // TorusGeometry defaults to lying in XY plane with hole axis along +Z
+      if (axis === 'z') {
+        const circular = shouldStayCircular(dimX, dimY, part.sx, part.sy);
+        const diam = Math.max(0.012, circular ? Math.min(dimX, dimY) : Math.max(dimX, dimY));
+        const tube = THREE.MathUtils.clamp(dimZ * 0.46, diam * 0.055, diam * 0.22);
+        const majorR = Math.max(0.005, diam * 0.5 - tube);
+        geo = new THREE.TorusGeometry(majorR, tube, 14, 34);
+        if (!circular) {
+          scaleX = dimX / diam;
+          scaleY = dimY / diam;
+        }
+      } else if (axis === 'y') {
+        const circular = shouldStayCircular(dimX, dimZ, part.sx, part.sz);
+        const diam = Math.max(0.012, circular ? Math.min(dimX, dimZ) : Math.max(dimX, dimZ));
+        const tube = THREE.MathUtils.clamp(dimY * 0.46, diam * 0.055, diam * 0.22);
+        const majorR = Math.max(0.005, diam * 0.5 - tube);
+        geo = new THREE.TorusGeometry(majorR, tube, 14, 34);
+        geo.rotateX(Math.PI / 2);
+        if (!circular) {
+          scaleX = dimX / diam;
+          scaleZ = dimZ / diam;
+        }
+      } else {
+        const circular = shouldStayCircular(dimY, dimZ, part.sy, part.sz);
+        const diam = Math.max(0.012, circular ? Math.min(dimY, dimZ) : Math.max(dimY, dimZ));
+        const tube = THREE.MathUtils.clamp(dimX * 0.46, diam * 0.055, diam * 0.22);
+        const majorR = Math.max(0.005, diam * 0.5 - tube);
+        geo = new THREE.TorusGeometry(majorR, tube, 14, 34);
+        geo.rotateY(Math.PI / 2);
+        if (!circular) {
+          scaleY = dimY / diam;
+          scaleZ = dimZ / diam;
+        }
+      }
+    } else if (part.kind === 'sphere') {
+      geo = new THREE.SphereGeometry(0.5, 22, 16);
+      const uniform =
+        Math.abs(part.sx - part.sy) <= 0.03 &&
+        Math.abs(part.sy - part.sz) <= 0.03;
+      if (uniform) {
+        const diam = Math.min(dimX, dimY, dimZ);
+        scaleX = diam;
+        scaleY = diam;
+        scaleZ = diam;
+      } else {
+        scaleX = dimX;
+        scaleY = dimY;
+        scaleZ = dimZ;
+      }
+    } else if (part.kind === 'capsule') {
+      if (axis === 'x') {
+        const r = Math.max(0.004, Math.min(dimY, dimZ) * 0.5);
+        const straight = Math.max(0.002, dimX - r * 2);
+        geo = new THREE.CapsuleGeometry(r, straight, 8, 16);
+        geo.rotateZ(Math.PI / 2);
+      } else if (axis === 'z') {
+        const r = Math.max(0.004, Math.min(dimX, dimY) * 0.5);
+        const straight = Math.max(0.002, dimZ - r * 2);
+        geo = new THREE.CapsuleGeometry(r, straight, 8, 16);
+        geo.rotateX(Math.PI / 2);
+      } else {
+        const r = Math.max(0.004, Math.min(dimX, dimZ) * 0.5);
+        const straight = Math.max(0.002, dimY - r * 2);
+        geo = new THREE.CapsuleGeometry(r, straight, 8, 16);
+      }
+    } else {
+      geo = new THREE.BoxGeometry(dimX, dimY, dimZ);
+    }
+
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.set(posX, posY, posZ);
+    if (scaleX !== 1 || scaleY !== 1 || scaleZ !== 1) {
+      mesh.scale.set(scaleX, scaleY, scaleZ);
+    }
+    if (part.rotX || part.rotY || part.rotZ) {
+      mesh.rotation.set(
+        THREE.MathUtils.degToRad(part.rotX ?? 0),
+        THREE.MathUtils.degToRad(part.rotY ?? 0),
+        THREE.MathUtils.degToRad(part.rotZ ?? 0)
+      );
+    }
+    mesh.castShadow = castShadow;
+    mesh.receiveShadow = true;
+    g.add(mesh);
+  }
+
+  // Ground floor-standing assemblies flush at y = 0 so feet/plinths never float or sink
+  g.updateMatrixWorld(true);
+  const bounds = new THREE.Box3().setFromObject(g);
+  if (!bounds.isEmpty() && bounds.min.y < 0.35 && Math.abs(bounds.min.y) > 0.002) {
+    const shiftY = -bounds.min.y;
+    for (const ch of g.children) {
+      ch.position.y += shiftY;
+    }
+  }
+}
+
+/**
+ * Detailed front-load washing machine / tumble dryer procedural builder (fallback when `spec.parts`
+ * is not yet present on an existing item, guaranteeing a crisp circular drum porthole & control fascia).
+ */
+function buildWasherDryerModel(
+  g: THREE.Group,
+  w: number,
+  h: number,
+  d: number,
+  bundle: VariantMaterialBundle,
+  ownedMaterials: THREE.Material[]
+): void {
+  const footH = Math.min(0.024, h * 0.03);
+  const lidH = Math.min(0.036, h * 0.045);
+  const bodyH = Math.max(0.3, h - footH - lidH);
+  const bodyD = Math.max(0.24, d - 0.042);
+  const bodyZ = -0.021;
+  const frontFaceZ = bodyZ + bodyD * 0.5;
+
+  const darkRubberMat = new THREE.MeshStandardMaterial({
+    color: 0x16181a,
+    roughness: 0.72,
+    metalness: 0.1,
+    envMapIntensity: 0.45,
+  });
+  const bezelDarkMat = new THREE.MeshStandardMaterial({
+    color: 0x1b1e21,
+    roughness: 0.24,
+    metalness: 0.28,
+    envMapIntensity: 1.05,
+  });
+  const drumSteelMat = new THREE.MeshStandardMaterial({
+    color: 0x9aa2aa,
+    roughness: 0.28,
+    metalness: 0.84,
+    envMapIntensity: 1.15,
+  });
+  const doorGlassMat = new THREE.MeshStandardMaterial({
+    color: 0x14181d,
+    roughness: 0.07,
+    metalness: 0.26,
+    transparent: true,
+    opacity: 0.66,
+    envMapIntensity: 1.55,
+    depthWrite: false,
+  });
+  const ledAccentMat = new THREE.MeshStandardMaterial({
+    color: 0xd8ebe2,
+    emissive: 0x8ec9ad,
+    emissiveIntensity: 0.85,
+    roughness: 0.25,
+    metalness: 0.05,
+  });
+  ownedMaterials.push(darkRubberMat, bezelDarkMat, drumSteelMat, doorGlassMat, ledAccentMat);
+
+  // 4 adjustable dark rubber leveling feet
+  const footX = w * 0.5 - 0.055;
+  const footZ = bodyD * 0.5 - 0.055;
+  for (const sx of [-footX, footX]) {
+    for (const sz of [-footZ, footZ]) {
+      addCyl(g, 0.022, 0.024, footH, sx, footH * 0.5, bodyZ + sz, darkRubberMat, 14);
+    }
+  }
+
+  // Main enameled cabinet carcass + matching top worktop lid
+  addBox(g, w - 0.006, bodyH, bodyD, 0, footH + bodyH * 0.5, bodyZ, bundle.primary);
+  addBox(g, w, lidH, bodyD + 0.012, 0, footH + bodyH + lidH * 0.5, bodyZ + 0.004, bundle.primary);
+
+  // Upper control fascia divider seam
+  const fasciaH = Math.min(0.14, bodyH * 0.19);
+  const fasciaY = footH + bodyH - fasciaH * 0.5;
+  addBox(g, w - 0.012, 0.004, 0.006, 0, footH + bodyH - fasciaH, frontFaceZ + 0.002, darkRubberMat, false);
+
+  // Detergent dispenser drawer (left) with recessed finger pull
+  const drawerW = w * 0.29;
+  const drawerH = fasciaH * 0.78;
+  const drawerX = -w * 0.31;
+  addBox(g, drawerW, drawerH, 0.014, drawerX, fasciaY, frontFaceZ + 0.006, bundle.primary);
+  addBox(g, drawerW * 0.72, 0.014, 0.008, drawerX, fasciaY - drawerH * 0.26, frontFaceZ + 0.012, darkRubberMat, false);
+
+  // Central rotary program selector dial
+  const dialR = Math.min(0.032, fasciaH * 0.25);
+  const dialRing = addCyl(g, dialR, dialR, 0.022, 0, fasciaY, frontFaceZ + 0.011, drumSteelMat, 24, false);
+  dialRing.rotation.x = Math.PI / 2;
+  const dialCap = addCyl(g, dialR * 0.76, dialR * 0.76, 0.026, 0, fasciaY, frontFaceZ + 0.013, bezelDarkMat, 22, false);
+  dialCap.rotation.x = Math.PI / 2;
+
+  // Right glossy black LED display panel + glowing readout bar + touch indicators
+  const dispW = w * 0.31;
+  const dispH = fasciaH * 0.56;
+  const dispX = w * 0.28;
+  addBox(g, dispW, dispH, 0.012, dispX, fasciaY, frontFaceZ + 0.005, bezelDarkMat, false);
+  addBox(g, dispW * 0.42, dispH * 0.24, 0.004, dispX - dispW * 0.14, fasciaY + dispH * 0.08, frontFaceZ + 0.011, ledAccentMat, false);
+  for (let i = 0; i < 3; i++) {
+    addBox(g, 0.018, 0.007, 0.004, dispX - dispW * 0.24 + i * 0.032, fasciaY - dispH * 0.24, frontFaceZ + 0.011, drumSteelMat, false);
+  }
+
+  // Front-load circular drum porthole window
+  const drumCenterY = footH + (bodyH - fasciaH) * 0.53;
+  const outerR = Math.min(w * 0.365, (bodyH - fasciaH) * 0.38);
+  const tubeR = outerR * 0.19;
+  const torusMajorR = Math.max(0.04, outerR - tubeR);
+
+  // Outer glossy black circular door bezel (TorusGeometry lies in XY plane facing +Z)
+  const bezelGeo = new THREE.TorusGeometry(torusMajorR, tubeR, 16, 40);
+  const bezelMesh = new THREE.Mesh(bezelGeo, bezelDarkMat);
+  bezelMesh.position.set(0, drumCenterY, frontFaceZ + tubeR * 0.55);
+  bezelMesh.castShadow = true;
+  bezelMesh.receiveShadow = true;
+  g.add(bezelMesh);
+
+  // Subtle dark inner rubber door gasket
+  const gasketGeo = new THREE.TorusGeometry(torusMajorR * 0.84, tubeR * 0.42, 12, 32);
+  const gasketMesh = new THREE.Mesh(gasketGeo, darkRubberMat);
+  gasketMesh.position.set(0, drumCenterY, frontFaceZ + 0.008);
+  g.add(gasketMesh);
+
+  // Deep recessed metallic stainless drum backplate + 3 radial laundry lifter paddles
+  const innerDrumR = Math.max(0.05, torusMajorR - tubeR * 0.55);
+  const drumCavity = addCyl(g, innerDrumR, innerDrumR, 0.014, 0, drumCenterY, frontFaceZ + 0.004, darkRubberMat, 32, false);
+  drumCavity.rotation.x = Math.PI / 2;
+  const drumBack = addCyl(g, innerDrumR * 0.82, innerDrumR * 0.82, 0.016, 0, drumCenterY, frontFaceZ + 0.007, drumSteelMat, 30, false);
+  drumBack.rotation.x = Math.PI / 2;
+  for (let p = 0; p < 3; p++) {
+    const ang = (p / 3) * Math.PI * 2 + 0.4;
+    const paddle = addBox(
+      g,
+      innerDrumR * 0.45,
+      0.016,
+      0.014,
+      Math.cos(ang) * innerDrumR * 0.36,
+      drumCenterY + Math.sin(ang) * innerDrumR * 0.36,
+      frontFaceZ + 0.012,
+      darkRubberMat,
+      false
+    );
+    paddle.rotation.z = ang;
+  }
+
+  // Smoked dark glossy circular glass porthole pane
+  const glassPane = addCyl(g, innerDrumR * 0.98, innerDrumR * 0.98, 0.016, 0, drumCenterY, frontFaceZ + tubeR * 0.72, doorGlassMat, 36, false);
+  glassPane.rotation.x = Math.PI / 2;
+
+  // Ergonomic side door handle tab (right-upper edge of porthole rim) + left hinge plate
+  const handleAng = 0.35;
+  addBox(
+    g,
+    0.028,
+    outerR * 0.42,
+    tubeR * 1.4,
+    Math.cos(handleAng) * (outerR - 0.006),
+    drumCenterY + Math.sin(handleAng) * (outerR - 0.006),
+    frontFaceZ + tubeR * 0.65,
+    bezelDarkMat
+  );
+  addBox(g, 0.022, outerR * 0.34, 0.016, -outerR + 0.004, drumCenterY, frontFaceZ + 0.008, drumSteelMat, false);
+
+  // Bottom-right drain filter service hatch
+  addBox(g, w * 0.19, 0.075, 0.006, w * 0.32, footH + 0.065, frontFaceZ + 0.003, darkRubberMat, false);
+  addBox(g, w * 0.175, 0.064, 0.008, w * 0.32, footH + 0.065, frontFaceZ + 0.004, bundle.primary, false);
+}
+
+/**
+ * Smart domain-aware fallback builder for `bath_fixtures`, `kitchen`, `media_decor`, and `decor`
+ * when `spec.parts` has not yet been generated (e.g. legacy saved items in Firestore).
+ */
+function buildApplianceOrFixtureFallback(
+  g: THREE.Group,
+  w: number,
+  h: number,
+  d: number,
+  spec: ObjectVariantSpec,
+  bundle: VariantMaterialBundle,
+  ownedMaterials: THREE.Material[]
+): void {
+  const text = `${spec.label} ${spec.subtitle} ${spec.specsText ?? ''}`.toLowerCase();
+
+  // 1. Washing machine / tumble dryer
+  if (/стиральн|сушильн|washer|washing|dryer|beko|wspe|indesit|candy|haier.*hw|bosch.*w/i.test(text)) {
+    buildWasherDryerModel(g, w, h, d, bundle, ownedMaterials);
+    return;
+  }
+
+  // 2. Refrigerator / tall freezer
+  if (/холодильник|морозильн|fridge|refrigerator/i.test(text)) {
+    const footH = 0.03;
+    const bodyH = Math.max(0.5, h - footH);
+    const bodyD = Math.max(0.3, d - 0.03);
+    const doorT = 0.024;
+    const frontZ = bodyD * 0.5;
+    const darkSeam = createDarkRevealMat();
+    ownedMaterials.push(darkSeam);
+
+    addBox(g, w - 0.04, footH, bodyD - 0.04, 0, footH * 0.5, -0.01, darkSeam);
+    addBox(g, w, bodyH, bodyD, 0, footH + bodyH * 0.5, -0.015, bundle.primary);
+    const splitY = footH + bodyH * 0.36;
+    const lowerH = splitY - footH - 0.008;
+    const upperH = footH + bodyH - splitY - 0.008;
+    addBox(g, w - 0.008, lowerH, doorT, 0, footH + lowerH * 0.5, frontZ, bundle.primary);
+    addBox(g, w - 0.008, upperH, doorT, 0, splitY + 0.008 + upperH * 0.5, frontZ, bundle.primary);
+    addBox(g, w - 0.01, 0.008, 0.016, 0, splitY, frontZ + 0.002, darkSeam, false);
+    addBox(g, 0.016, Math.min(0.42, upperH * 0.45), 0.024, -w * 0.42, splitY + upperH * 0.32, frontZ + 0.02, bundle.metal);
+    addBox(g, 0.016, Math.min(0.28, lowerH * 0.45), 0.024, -w * 0.42, footH + lowerH * 0.65, frontZ + 0.02, bundle.metal);
+    return;
+  }
+
+  // 3. Oven / microwave / dishwasher
+  if (/духов|микроволн|посудомо|oven|microwave|dishwasher/i.test(text)) {
+    const darkMat = createDarkRevealMat();
+    const glassMat = createGlassMat(bundle);
+    ownedMaterials.push(darkMat);
+    if (!bundle.glass) ownedMaterials.push(glassMat);
+
+    const bodyD = Math.max(0.22, d - 0.03);
+    const frontZ = bodyD * 0.5;
+    addBox(g, w, h, bodyD, 0, h * 0.5, -0.015, bundle.primary);
+    // Upper control bar with rotary knobs
+    const ctrlH = Math.min(0.12, h * 0.22);
+    addBox(g, w - 0.01, ctrlH, 0.016, 0, h - ctrlH * 0.5 - 0.005, frontZ + 0.006, darkMat);
+    for (const kx of [-w * 0.28, w * 0.28]) {
+      const knob = addCyl(g, 0.02, 0.02, 0.02, kx, h - ctrlH * 0.5 - 0.005, frontZ + 0.02, bundle.metal, 18, false);
+      knob.rotation.x = Math.PI / 2;
+    }
+    // Front door window + horizontal handle bar
+    const doorH = Math.max(0.15, h - ctrlH - 0.025);
+    addBox(g, w - 0.018, doorH, 0.018, 0, doorH * 0.5 + 0.01, frontZ + 0.006, darkMat);
+    addBox(g, w * 0.72, doorH * 0.56, 0.008, 0, doorH * 0.48 + 0.01, frontZ + 0.015, glassMat, false);
+    addBox(g, w * 0.78, 0.016, 0.028, 0, doorH - 0.035, frontZ + 0.026, bundle.metal);
+    return;
+  }
+
+  // 4. Toilet
+  if (/унитаз|биде|инсталляц|toilet|bidet/i.test(text)) {
+    const seatY = Math.min(0.43, h * 0.52);
+    const bowlD = d * 0.62;
+    const cisternD = d * 0.28;
+    addCyl(g, w * 0.34, w * 0.38, seatY * 0.68, 0, seatY * 0.34, d * 0.08, bundle.primary, 24);
+    addCyl(g, w * 0.46, w * 0.38, seatY * 0.38, 0, seatY * 0.82, d * 0.14, bundle.primary, 26);
+    const rimGeo = new THREE.TorusGeometry(w * 0.34, 0.028, 12, 28);
+    rimGeo.rotateX(Math.PI / 2);
+    const rim = new THREE.Mesh(rimGeo, bundle.secondary);
+    rim.position.set(0, seatY + 0.02, d * 0.14);
+    g.add(rim);
+    if (h > 0.58) {
+      const cisH = h - seatY * 0.4;
+      addBox(g, w * 0.92, cisH, cisternD, 0, seatY * 0.4 + cisH * 0.5, -d * 0.5 + cisternD * 0.5, bundle.primary);
+      addCyl(g, 0.028, 0.028, 0.014, 0, h + 0.005, -d * 0.5 + cisternD * 0.5, bundle.metal, 18, false);
+    }
+    addBox(g, w * 0.12, 0.01, bowlD * 0.1, 0, seatY + 0.03, -d * 0.12, bundle.metal, false);
+    return;
+  }
+
+  // 5. Bathtub
+  if (/ванн|купел|bath|tub/i.test(text) && !/тумб|шкаф|зеркал/i.test(text)) {
+    const rimT = Math.min(0.075, Math.min(w, d) * 0.11);
+    const cavityMat = createShadedInteriorMat(bundle, true);
+    ownedMaterials.push(cavityMat);
+    addBox(g, w, h, rimT, 0, h * 0.5, d * 0.5 - rimT * 0.5, bundle.primary);
+    addBox(g, w, h, rimT, 0, h * 0.5, -d * 0.5 + rimT * 0.5, bundle.primary);
+    addBox(g, rimT, h, d - rimT * 2, -w * 0.5 + rimT * 0.5, h * 0.5, 0, bundle.primary);
+    addBox(g, rimT, h, d - rimT * 2, w * 0.5 - rimT * 0.5, h * 0.5, 0, bundle.primary);
+    addBox(g, w - rimT * 1.8, 0.08, d - rimT * 1.8, 0, 0.08, 0, cavityMat, false);
+    addCyl(g, 0.026, 0.026, 0.01, -w * 0.3, 0.125, 0, bundle.metal, 16, false);
+    return;
+  }
+
+  // 6. Bathroom vanity / sink cabinet
+  if (spec.type === 'bath_fixtures' && /тумб|раковин|умывальн|vanity|sink|basin/i.test(text)) {
+    const legH = Math.min(0.14, h * 0.16);
+    const topT = 0.045;
+    const bodyH = Math.max(0.24, h - legH - topT);
+    const darkReveal = createDarkRevealMat();
+    ownedMaterials.push(darkReveal);
+
+    buildLegs(g, w, d, legH, 'straight', bundle.metal, 2);
+    addBox(g, w, bodyH, d - 0.02, 0, legH + bodyH * 0.5, -0.01, bundle.primary);
+    // Two drawer fronts + horizontal handles
+    const dH = (bodyH - 0.02) * 0.5;
+    for (let r = 0; r < 2; r++) {
+      const cy = legH + 0.008 + dH * 0.5 + r * (dH + 0.006);
+      addBox(g, w - 0.012, dH, 0.018, 0, cy, d * 0.5 - 0.009, bundle.primary);
+      addHandle(g, 0, cy + dH * 0.28, d * 0.5, 'horizontal_bar', bundle.metal);
+    }
+    // Ceramic countertop + recessed basin + curved faucet
+    addBox(g, w + 0.016, topT, d + 0.016, 0, legH + bodyH + topT * 0.5, 0, bundle.secondary);
+    addBox(g, w * 0.56, 0.012, d * 0.56, 0, h + 0.002, 0.02, darkReveal, false);
+    addCyl(g, 0.02, 0.022, 0.16, 0, h + 0.08, -d * 0.34, bundle.metal, 16);
+    const spout = addCyl(g, 0.012, 0.012, 0.13, 0, h + 0.15, -d * 0.24, bundle.metal, 14);
+    spout.rotation.x = Math.PI / 2;
+    return;
+  }
+
+  // 7. TV / Monitor / Media screen
+  if (spec.type === 'media_decor' || /телевизор|монитор|экран|tv|oled|qled/i.test(text)) {
+    const darkScreen = createDarkRevealMat();
+    ownedMaterials.push(darkScreen);
+    const standH = Math.min(0.14, h * 0.16);
+    const screenH = Math.max(0.24, h - standH);
+    const screenT = Math.min(0.055, d * 0.45);
+    addBox(g, w, screenH, screenT, 0, standH + screenH * 0.5, 0, bundle.metal);
+    addBox(g, w - 0.028, screenH - 0.028, 0.008, 0, standH + screenH * 0.5, screenT * 0.5 + 0.002, darkScreen, false);
+    for (const sx of [-w * 0.32, w * 0.32]) {
+      addBox(g, 0.022, standH, 0.024, sx, standH * 0.5, 0, bundle.metal);
+      addBox(g, 0.026, 0.014, Math.max(0.18, d), sx, 0.007, 0.02, bundle.metal);
+    }
+    return;
+  }
+
+  // 7b. Potted indoor plant / ficus / monstera / tree in planter
+  if (/растен|цвет|фикус|монстер|пальм|дерев|кашпо|горшок|plant|ficus|monstera|tree|pot/i.test(text)) {
+    const potR = Math.max(0.09, Math.min(w, d) * 0.34);
+    const potH = Math.min(0.45, h * 0.36);
+    const soilMat = createDarkRevealMat();
+    const leafMat = new THREE.MeshStandardMaterial({
+      color: 0x3b6340,
+      roughness: 0.72,
+      metalness: 0.02,
+      envMapIntensity: 0.3,
+    });
+    const stemMat = new THREE.MeshStandardMaterial({
+      color: 0x5c4632,
+      roughness: 0.85,
+      metalness: 0.02,
+    });
+    ownedMaterials.push(soilMat, leafMat, stemMat);
+
+    addCyl(g, potR, potR * 0.82, potH, 0, potH * 0.5, 0, bundle.primary, 24);
+    addCyl(g, potR * 0.92, potR * 0.92, 0.02, 0, potH - 0.015, 0, soilMat, 20, false);
+    const canopyBaseY = potH + (h - potH) * 0.28;
+    addCyl(g, 0.016, 0.024, Math.max(0.12, canopyBaseY - potH + 0.1), 0, potH + (canopyBaseY - potH) * 0.5, 0, stemMat, 10);
+    const canopyR = Math.max(0.12, Math.min(w, d) * 0.36);
+    const crownH = Math.max(0.18, h - canopyBaseY);
+    const clusterCoords: Array<[number, number, number, number]> = [
+      [0, canopyBaseY + crownH * 0.55, 0, canopyR * 0.82],
+      [-canopyR * 0.52, canopyBaseY + crownH * 0.35, canopyR * 0.32, canopyR * 0.65],
+      [canopyR * 0.5, canopyBaseY + crownH * 0.42, -canopyR * 0.28, canopyR * 0.68],
+      [canopyR * 0.22, canopyBaseY + crownH * 0.22, canopyR * 0.48, canopyR * 0.58],
+      [-canopyR * 0.28, canopyBaseY + crownH * 0.66, -canopyR * 0.3, canopyR * 0.55],
+    ];
+    for (const [lx, ly, lz, lr] of clusterCoords) {
+      const puff = new THREE.Mesh(new THREE.SphereGeometry(lr, 16, 12), leafMat);
+      puff.position.set(lx, ly, lz);
+      puff.scale.set(1.12, 0.78, 1.05);
+      puff.castShadow = true;
+      puff.receiveShadow = true;
+      g.add(puff);
+    }
+    return;
+  }
+
+  // 7c. Sculptural ceramic vase / tabletop decor
+  if (spec.type === 'decor') {
+    const rad = Math.min(w, d) * 0.42;
+    const pts: THREE.Vector2[] = [
+      new THREE.Vector2(0.001, 0),
+      new THREE.Vector2(rad * 0.72, 0),
+      new THREE.Vector2(rad, h * 0.34),
+      new THREE.Vector2(rad * 0.78, h * 0.66),
+      new THREE.Vector2(rad * 0.42, h * 0.84),
+      new THREE.Vector2(rad * 0.5, h),
+      new THREE.Vector2(rad * 0.4, h),
+    ];
+    const vaseGeo = new THREE.LatheGeometry(pts, 28);
+    vaseGeo.computeVertexNormals();
+    const vase = new THREE.Mesh(vaseGeo, bundle.primary);
+    vase.castShadow = true;
+    vase.receiveShadow = true;
+    g.add(vase);
+    return;
+  }
+
+  // 8. Generic clean cabinet module with doors & handles (never a blank featureless block)
+  const topT = 0.024;
+  const baseH = Math.min(0.09, h * 0.12);
+  const bodyH = Math.max(0.16, h - topT - baseH);
+  const cols = w >= 0.9 ? 2 : 1;
+  addBox(g, w - 0.04, baseH, d - 0.04, 0, baseH * 0.5, -0.01, bundle.metal);
+  addBox(g, w, bodyH, d - 0.02, 0, baseH + bodyH * 0.5, -0.01, bundle.primary);
+  addBox(g, w + 0.01, topT, d + 0.01, 0, h - topT * 0.5, 0, bundle.secondary);
+  const doorW = (w - 0.01 * (cols + 1)) / cols;
+  for (let c = 0; c < cols; c++) {
+    const cx = -w * 0.5 + 0.01 + doorW * 0.5 + c * (doorW + 0.01);
+    addBox(g, doorW, bodyH - 0.014, 0.018, cx, baseH + bodyH * 0.5, d * 0.5 - 0.009, bundle.primary);
+    addHandle(g, cx, baseH + bodyH - 0.025, d * 0.5, 'edge_pull', bundle.metal);
   }
 }
 
@@ -1299,6 +2650,10 @@ function buildArtModel(
  * Disposes all geometries and any locally owned materials inside a procedural variant model group.
  */
 export function disposeVariantModelGroup(group: THREE.Object3D): void {
+  if (group.userData.isGlbModel) {
+    disposeGlbModelGroup(group);
+    return;
+  }
   const owned = group.userData.ownedMaterials as THREE.Material[] | undefined;
   group.traverse((child) => {
     if ((child as THREE.Mesh).isMesh) {
@@ -1320,8 +2675,9 @@ export function buildVariantReplacementModel(
   bundle: VariantMaterialBundle,
   origLocalBox: THREE.Box3
 ): { group: THREE.Group; pivotLocal: THREE.Vector3 } | null {
+  const hasCustomParts = Array.isArray(spec.parts) && spec.parts.length >= 2;
   const shape = inferShapeSpecForVariant(spec);
-  if (!shape) return null;
+  if (!hasCustomParts && !shape && !spec.isCustom) return null;
 
   const placement = getSlotPlacement(objectId);
   const origSize = new THREE.Vector3();
@@ -1341,7 +2697,7 @@ export function buildVariantReplacementModel(
   let targetD = spec.dimensionsM?.[2] ?? slotD;
 
   // Give vitrines & shelving natural architectural height even when replacing a low console/dresser
-  if (!spec.dimensionsM && spec.type === 'storage') {
+  if (!spec.dimensionsM && !hasCustomParts && spec.type === 'storage' && shape) {
     if (shape.silhouette === 'vitrine_cabinet') {
       targetH = Math.max(slotH, 1.38);
       targetW = Math.min(slotW, Math.max(0.85, slotW * 0.72));
@@ -1352,8 +2708,14 @@ export function buildVariantReplacementModel(
     }
   }
 
-  targetW = THREE.MathUtils.clamp(targetW, 0.22, 4.8);
-  targetH = THREE.MathUtils.clamp(targetH, 0.14, 2.75);
+  // Prevent straight/low-modular sofas without explicit dimensions from inheriting a 1.72 m L-sectional chaise depth
+  if (!spec.dimensionsM && !hasCustomParts && spec.type === 'sofa' && shape && shape.silhouette !== 'l_sectional') {
+    targetD = Math.min(slotD, 1.06);
+    targetW = Math.min(slotW, 2.45);
+  }
+
+  targetW = THREE.MathUtils.clamp(targetW, 0.16, 4.8);
+  targetH = THREE.MathUtils.clamp(targetH, 0.1, 2.75);
   targetD = THREE.MathUtils.clamp(targetD, 0.04, 3.6);
 
   const modelGroup = new THREE.Group();
@@ -1361,20 +2723,27 @@ export function buildVariantReplacementModel(
   modelGroup.userData.isVariantModel = true;
   const ownedMaterials: THREE.Material[] = [];
 
-  if (spec.type === 'storage') {
+  if (hasCustomParts && spec.parts) {
+    buildCustomPartsModel(modelGroup, targetW, targetH, targetD, spec.parts, bundle, ownedMaterials);
+  } else if (spec.type === 'storage' && shape) {
     buildStorageModel(modelGroup, targetW, targetH, targetD, shape, bundle, ownedMaterials);
-  } else if (spec.type === 'table') {
-    buildTableModel(modelGroup, targetW, targetH, targetD, shape, bundle, ownedMaterials);
-  } else if (spec.type === 'chair') {
-    buildChairModel(modelGroup, targetW, targetH, targetD, shape, bundle);
-  } else if (spec.type === 'sofa') {
-    buildSofaModel(modelGroup, targetW, targetH, targetD, shape, bundle);
-  } else if (spec.type === 'bed') {
-    buildBedModel(modelGroup, targetW, targetH, targetD, shape, bundle);
-  } else if (spec.type === 'lighting') {
-    buildLightingModel(modelGroup, targetW, targetH, targetD, shape, bundle);
-  } else if (spec.type === 'art' || spec.type === 'mirror') {
-    buildArtModel(modelGroup, targetW, targetH, shape, bundle, ownedMaterials);
+  } else if (spec.type === 'table' && shape) {
+    buildTableModel(modelGroup, targetW, targetH, targetD, shape, bundle, ownedMaterials, spec);
+  } else if (spec.type === 'chair' && shape) {
+    buildChairModel(modelGroup, targetW, targetH, targetD, shape, bundle, spec);
+  } else if (spec.type === 'sofa' && shape) {
+    buildSofaModel(modelGroup, targetW, targetH, targetD, shape, bundle, spec);
+  } else if (spec.type === 'bed' && shape) {
+    buildBedModel(modelGroup, targetW, targetH, targetD, shape, bundle, ownedMaterials, spec);
+  } else if (spec.type === 'lighting' && shape) {
+    buildLightingModel(modelGroup, targetW, targetH, targetD, shape, bundle, spec);
+  } else if ((spec.type === 'art' || spec.type === 'mirror') && shape) {
+    buildArtModel(modelGroup, targetW, targetH, shape, bundle, ownedMaterials, spec.type === 'mirror');
+  } else if (
+    spec.isCustom &&
+    (spec.type === 'bath_fixtures' || spec.type === 'kitchen' || spec.type === 'media_decor' || spec.type === 'decor')
+  ) {
+    buildApplianceOrFixtureFallback(modelGroup, targetW, targetH, targetD, spec, bundle, ownedMaterials);
   } else {
     return null;
   }
@@ -1393,14 +2762,14 @@ export function buildVariantReplacementModel(
     posY = origLocalBox.max.y - targetH;
   } else if (
     spec.type === 'mirror' &&
-    shape.silhouette === 'round_mirror' &&
+    shape?.silhouette === 'round_mirror' &&
     placement.elevatedByDefault
   ) {
     const diam = Math.max(0.56, Math.min(targetW, targetH));
     posY = Math.max(origLocalBox.min.y, origCenter.y - diam * 0.42);
   } else if (
     placement.elevatedByDefault &&
-    (shape.legStyle === 'floating' ||
+    (shape?.legStyle === 'floating' ||
       spec.type === 'art' ||
       spec.type === 'mirror' ||
       spec.type === 'lighting')
@@ -1469,13 +2838,14 @@ export function buildStandalonePlacedModel(
   bundle: VariantMaterialBundle
 ): { group: THREE.Group; pivotLocal: THREE.Vector3 } {
   const fallbackDims = DEFAULT_STANDALONE_DIMS[spec.type] ?? [1.0, 0.8, 0.45];
+  const hasCustomParts = Array.isArray(spec.parts) && spec.parts.length >= 2;
   const shape = inferShapeSpecForVariant(spec);
 
   let targetW = spec.dimensionsM?.[0] ?? fallbackDims[0];
   let targetH = spec.dimensionsM?.[1] ?? fallbackDims[1];
   let targetD = spec.dimensionsM?.[2] ?? fallbackDims[2];
 
-  if (!spec.dimensionsM && spec.type === 'storage' && shape) {
+  if (!spec.dimensionsM && !hasCustomParts && spec.type === 'storage' && shape) {
     if (shape.silhouette === 'vitrine_cabinet') {
       targetW = 1.05;
       targetH = 1.42;
@@ -1500,34 +2870,48 @@ export function buildStandalonePlacedModel(
   modelGroup.userData.isVariantModel = true;
   const ownedMaterials: THREE.Material[] = [];
 
-  if (spec.type === 'storage' && shape) {
+  if (hasCustomParts && spec.parts) {
+    buildCustomPartsModel(modelGroup, targetW, targetH, targetD, spec.parts, bundle, ownedMaterials);
+  } else if (spec.type === 'storage' && shape) {
     buildStorageModel(modelGroup, targetW, targetH, targetD, shape, bundle, ownedMaterials);
   } else if (spec.type === 'table' && shape) {
-    buildTableModel(modelGroup, targetW, targetH, targetD, shape, bundle, ownedMaterials);
+    buildTableModel(modelGroup, targetW, targetH, targetD, shape, bundle, ownedMaterials, spec);
   } else if (spec.type === 'chair' && shape) {
-    buildChairModel(modelGroup, targetW, targetH, targetD, shape, bundle);
+    buildChairModel(modelGroup, targetW, targetH, targetD, shape, bundle, spec);
   } else if (spec.type === 'sofa' && shape) {
-    buildSofaModel(modelGroup, targetW, targetH, targetD, shape, bundle);
+    buildSofaModel(modelGroup, targetW, targetH, targetD, shape, bundle, spec);
   } else if (spec.type === 'bed' && shape) {
-    buildBedModel(modelGroup, targetW, targetH, targetD, shape, bundle);
+    buildBedModel(modelGroup, targetW, targetH, targetD, shape, bundle, ownedMaterials, spec);
   } else if (spec.type === 'lighting' && shape) {
-    buildLightingModel(modelGroup, targetW, targetH, targetD, shape, bundle);
+    buildLightingModel(modelGroup, targetW, targetH, targetD, shape, bundle, spec);
   } else if ((spec.type === 'art' || spec.type === 'mirror') && shape) {
-    buildArtModel(modelGroup, targetW, targetH, shape, bundle, ownedMaterials);
+    buildArtModel(modelGroup, targetW, targetH, shape, bundle, ownedMaterials, spec.type === 'mirror');
   } else if (spec.type === 'rug') {
-    const rugH = THREE.MathUtils.clamp(targetH, 0.012, 0.035);
-    addBox(modelGroup, targetW, rugH, targetD, 0, rugH * 0.5, 0, bundle.primary, false);
-    addBox(
-      modelGroup,
-      targetW - 0.08,
-      rugH + 0.003,
-      targetD - 0.08,
-      0,
-      rugH * 0.5 + 0.001,
-      0,
-      bundle.secondary,
-      false
-    );
+    const rugH = THREE.MathUtils.clamp(targetH, 0.012, 0.032);
+    const rugText = `${spec.label} ${spec.subtitle}`.toLowerCase();
+    const isRoundRug = /кругл|овал|round|oval/i.test(rugText);
+    if (isRoundRug) {
+      const rx = targetW * 0.5;
+      const rz = targetD * 0.5;
+      const baseR = Math.min(rx, rz);
+      const disc = addCyl(modelGroup, baseR, baseR, rugH, 0, rugH * 0.5, 0, bundle.primary, 40, false);
+      disc.scale.set(rx / baseR, 1, rz / baseR);
+    } else {
+      addRoundedBox(modelGroup, targetW, rugH, targetD, Math.min(0.012, rugH * 0.45), 0, rugH * 0.5, 0, bundle.primary, 2, false);
+      if (hasColorContrast(spec.primaryHex, spec.secondaryHex)) {
+        addBox(
+          modelGroup,
+          Math.max(0.1, targetW - 0.14),
+          rugH + 0.002,
+          Math.max(0.1, targetD - 0.14),
+          0,
+          rugH * 0.5 + 0.001,
+          0,
+          bundle.secondary,
+          false
+        );
+      }
+    }
   } else if (spec.type === 'partition') {
     const frameT = 0.032;
     const glassMat = createGlassMat(bundle);
@@ -1541,6 +2925,13 @@ export function buildStandalonePlacedModel(
       const mx = -targetW * 0.5 + (targetW * i) / (mullions + 1);
       addBox(modelGroup, 0.022, targetH - frameT * 2, targetD * 0.85, mx, targetH * 0.5, 0, bundle.metal);
     }
+    if (targetH >= 1.7) {
+      const transoms = Math.max(1, Math.min(3, Math.round(targetH / 0.7) - 1));
+      for (let t = 1; t <= transoms; t++) {
+        const ty = (targetH * t) / (transoms + 1);
+        addBox(modelGroup, targetW - frameT * 2, 0.02, targetD * 0.82, 0, ty, 0, bundle.metal);
+      }
+    }
     addBox(
       modelGroup,
       targetW - frameT * 2,
@@ -1552,28 +2943,29 @@ export function buildStandalonePlacedModel(
       glassMat,
       false
     );
-  } else if (spec.type === 'decor') {
-    // Sculptural ceramic vessel / tabletop decor piece
-    const rad = Math.min(targetW, targetD) * 0.42;
-    addCyl(modelGroup, rad * 0.62, rad * 0.86, targetH * 0.45, 0, targetH * 0.225, 0, bundle.primary, 24);
-    addCyl(modelGroup, rad * 0.44, rad * 0.62, targetH * 0.35, 0, targetH * 0.625, 0, bundle.primary, 24);
-    addCyl(modelGroup, rad * 0.48, rad * 0.42, targetH * 0.2, 0, targetH * 0.9, 0, bundle.secondary, 24);
   } else if (spec.type === 'textile') {
-    const folds = Math.max(4, Math.min(12, Math.round(targetW / 0.14)));
-    const foldW = targetW / folds;
-    for (let i = 0; i < folds; i++) {
-      const fx = -targetW * 0.5 + (i + 0.5) * foldW;
-      const fz = (i % 2 === 0 ? 1 : -1) * Math.min(0.035, targetD * 0.3);
-      addBox(modelGroup, foldW * 0.94, targetH, Math.min(0.04, targetD * 0.45), fx, targetH * 0.5, fz, bundle.primaryDoubleSide);
+    // Continuous sinusoidal pleated curtain fabric + slim top curtain rod
+    const folds = Math.max(5, Math.min(14, Math.round(targetW / 0.14)));
+    const segsX = folds * 6;
+    const foldDepth = Math.min(0.08, Math.max(0.035, targetD * 0.55));
+    const clothH = Math.max(0.2, targetH - 0.035);
+    const geo = new THREE.PlaneGeometry(targetW, clothH, segsX, 2);
+    const pos = geo.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i);
+      const t = (x + targetW * 0.5) / targetW;
+      pos.setZ(i, Math.sin(t * folds * Math.PI * 2) * foldDepth * 0.5);
     }
+    geo.computeVertexNormals();
+    const cloth = new THREE.Mesh(geo, bundle.primaryDoubleSide);
+    cloth.position.set(0, clothH * 0.5, 0);
+    cloth.castShadow = true;
+    cloth.receiveShadow = true;
+    modelGroup.add(cloth);
+    const rod = addCyl(modelGroup, 0.012, 0.012, targetW + 0.08, 0, targetH - 0.018, 0, bundle.metal, 12);
+    rod.rotation.z = Math.PI / 2;
   } else {
-    // Kitchen module, media_decor, bath_fixtures: clean architectural cabinet + contrasting top + hardware
-    const topT = 0.028;
-    const baseH = Math.min(0.1, targetH * 0.14);
-    const bodyH = Math.max(0.16, targetH - topT - baseH);
-    addBox(modelGroup, targetW - 0.04, baseH, targetD - 0.04, 0, baseH * 0.5, -0.01, bundle.metal);
-    addBox(modelGroup, targetW, bodyH, targetD, 0, baseH + bodyH * 0.5, 0, bundle.primary);
-    addBox(modelGroup, targetW + 0.012, topT, targetD + 0.012, 0, targetH - topT * 0.5, 0, bundle.secondary);
+    buildApplianceOrFixtureFallback(modelGroup, targetW, targetH, targetD, spec, bundle, ownedMaterials);
   }
 
   modelGroup.userData.ownedMaterials = ownedMaterials;

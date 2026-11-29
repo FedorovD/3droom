@@ -1078,10 +1078,10 @@ export function ControlDock({
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#e6f0e9]">
                             <Plus className="h-3.5 w-3.5 shrink-0 text-[#9cb8a4]" />
-                            <span className="truncate">Свой каталог и синхронизация</span>
+                            <span className="truncate">Свой каталог и 3D-генерация</span>
                           </div>
                           <div className="truncate text-[9.5px] text-[#9eb0a3]">
-                            Добавить фото, размеры текстом → в 3D-сцену
+                            Фото + размеры → GLB (сервер) или Gemini
                           </div>
                         </div>
                         <div className="flex shrink-0 items-center gap-1">

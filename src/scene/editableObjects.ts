@@ -16,6 +16,17 @@ import {
   disposeVariantModelGroup,
   shouldUseProceduralModel,
 } from './variantModels';
+import {
+  disposeGlbModelGroup,
+  loadGlbReplacementForSlot,
+  loadGlbStandaloneModel,
+} from './glbModelLoader';
+
+export interface ObjectEditsCallbacks {
+  isDisposed?: () => boolean;
+  onAsyncModelApplied?: (objectId: string) => void;
+  onAsyncModelError?: (objectId: string, label: string, message: string) => void;
+}
 
 export type EditableMoveAxes = 'xz' | 'xyz';
 
@@ -454,10 +465,12 @@ export function applyEditableObjectTransform(
         : (obj.userData.origPivotLocal = new THREE.Vector3(0, 0, 0));
 
   let floorAnchorYOffset = 0;
-  const hasProceduralModel = Boolean(obj.userData.variantModelGroup);
+  const hasProceduralOrGlbModel = Boolean(
+    obj.userData.variantModelGroup || obj.userData.hasGlbModel || obj.userData.loadingVariantSig
+  );
   const origBounds = obj.userData.origBoundsSize as THREE.Vector3 | undefined;
   if (
-    !hasProceduralModel &&
+    !hasProceduralOrGlbModel &&
     dims &&
     origBounds &&
     origBounds.x > 0.04 &&
@@ -564,8 +577,14 @@ export function applyObjectEdits(
   index: Map<string, THREE.Object3D[]>,
   edits: ObjectEditsMap,
   variantMatCache?: ObjectVariantMaterialCache,
-  placedParent?: THREE.Object3D
+  placedParent?: THREE.Object3D,
+  callbacks?: ObjectEditsCallbacks
 ): void {
+  const cancelPendingGlb = (obj: THREE.Object3D) => {
+    obj.userData.glbLoadToken = ((obj.userData.glbLoadToken as number | undefined) ?? 0) + 1;
+    delete obj.userData.loadingVariantSig;
+  };
+
   // 1) Reconcile dynamically placed custom catalog items (placed_*)
   if (placedParent) {
     const stalePlacedIds: string[] = [];
@@ -574,10 +593,12 @@ export function applyObjectEdits(
       const edit = edits[id];
       if (!edit || edit.deleted || !edit.variant) {
         for (const obj of objs) {
+          cancelPendingGlb(obj);
           const prevModel = obj.userData.variantModelGroup as THREE.Group | undefined;
           if (prevModel) {
             obj.remove(prevModel);
             disposeVariantModelGroup(prevModel);
+            delete obj.userData.variantModelGroup;
           }
           placedParent.remove(obj);
         }
@@ -631,26 +652,80 @@ export function applyObjectEdits(
       editableLabelRegistry.set(id, spec.label);
       registerDynamicEditableType(id, spec.type);
 
-      const sig = getVariantSignature(spec);
-      if (group.userData.appliedVariantSig !== sig) {
-        const prevModel = group.userData.variantModelGroup as THREE.Group | undefined;
-        if (prevModel) {
-          group.remove(prevModel);
-          disposeVariantModelGroup(prevModel);
-          delete group.userData.variantModelGroup;
-        }
-        const built = buildStandalonePlacedModel(spec, bundle);
-        group.add(built.group);
-        group.userData.variantModelGroup = built.group;
-        group.userData.activePivotLocal = built.pivotLocal;
-        group.userData.appliedVariantSig = sig;
-      }
-
-      group.visible = true;
       const dx = edit.offset?.[0] ?? 0;
       const dy = edit.offset?.[1] ?? 0;
       const dz = edit.offset?.[2] ?? 0;
       const rotY = edit.rotY ?? 0;
+      group.userData.latestTransform = { dx, dy, dz, rotY };
+
+      const sig = getVariantSignature(spec);
+      const hasGlb = Boolean(spec.modelId && spec.modelUrl);
+
+      if (group.userData.appliedVariantSig !== sig) {
+        if (hasGlb) {
+          if (group.userData.loadingVariantSig !== sig) {
+            const loadToken = ((group.userData.glbLoadToken as number | undefined) ?? 0) + 1;
+            group.userData.glbLoadToken = loadToken;
+            group.userData.loadingVariantSig = sig;
+
+            void loadGlbStandaloneModel(spec)
+              .then((built) => {
+                if (callbacks?.isDisposed?.() || group.userData.glbLoadToken !== loadToken) {
+                  disposeGlbModelGroup(built.group);
+                  return;
+                }
+                const prevModel = group.userData.variantModelGroup as THREE.Group | undefined;
+                if (prevModel) {
+                  group.remove(prevModel);
+                  disposeVariantModelGroup(prevModel);
+                }
+                group.add(built.group);
+                group.userData.variantModelGroup = built.group;
+                group.userData.hasGlbModel = true;
+                group.userData.activePivotLocal = built.pivotLocal;
+                group.userData.appliedVariantSig = sig;
+                delete group.userData.loadingVariantSig;
+
+                const latest = group.userData.latestTransform as
+                  | { dx: number; dy: number; dz: number; rotY: number }
+                  | undefined;
+                applyEditableObjectTransform(
+                  group,
+                  latest?.dx ?? dx,
+                  latest?.dy ?? dy,
+                  latest?.dz ?? dz,
+                  latest?.rotY ?? rotY
+                );
+                callbacks?.onAsyncModelApplied?.(id);
+              })
+              .catch((err) => {
+                if (callbacks?.isDisposed?.() || group.userData.glbLoadToken !== loadToken) return;
+                delete group.userData.loadingVariantSig;
+                const msg =
+                  err instanceof Error && err.message
+                    ? err.message
+                    : 'Не удалось загрузить GLB-модель.';
+                callbacks?.onAsyncModelError?.(id, spec.label, msg);
+              });
+          }
+        } else {
+          cancelPendingGlb(group);
+          const prevModel = group.userData.variantModelGroup as THREE.Group | undefined;
+          if (prevModel) {
+            group.remove(prevModel);
+            disposeVariantModelGroup(prevModel);
+            delete group.userData.variantModelGroup;
+          }
+          delete group.userData.hasGlbModel;
+          const built = buildStandalonePlacedModel(spec, bundle);
+          group.add(built.group);
+          group.userData.variantModelGroup = built.group;
+          group.userData.activePivotLocal = built.pivotLocal;
+          group.userData.appliedVariantSig = sig;
+        }
+      }
+
+      group.visible = true;
       applyEditableObjectTransform(group, dx, dy, dz, rotY);
     }
   }
@@ -675,93 +750,161 @@ export function applyObjectEdits(
 
     for (const obj of objs) {
       obj.visible = !deleted;
+      obj.userData.latestTransform = { dx, dy, dz, rotY };
 
       const appliedSig = validVariant && bundle ? getVariantSignature(validVariant) : '';
+      const hasGlb = Boolean(validVariant?.modelId && validVariant?.modelUrl);
+
       if (obj.userData.appliedVariantSig !== appliedSig) {
-        // Dispose any previously attached procedural replacement model
-        const prevModel = obj.userData.variantModelGroup as THREE.Group | undefined;
-        if (prevModel) {
-          obj.remove(prevModel);
-          disposeVariantModelGroup(prevModel);
-          delete obj.userData.variantModelGroup;
-          delete obj.userData.activePivotLocal;
-        }
+        if (hasGlb && validVariant) {
+          // Keep the existing 3D mesh visible while the new GLB loads asynchronously
+          if (obj.userData.loadingVariantSig !== appliedSig) {
+            const loadToken = ((obj.userData.glbLoadToken as number | undefined) ?? 0) + 1;
+            obj.userData.glbLoadToken = loadToken;
+            obj.userData.loadingVariantSig = appliedSig;
+            const origLocalBox = obj.userData.origLocalBox as THREE.Box3 | undefined;
 
-        const origChildren =
-          (obj.userData.origChildren as THREE.Object3D[] | undefined) ?? obj.children;
-        const origLocalBox = obj.userData.origLocalBox as THREE.Box3 | undefined;
-        const useProcedural = Boolean(
-          validVariant && bundle && origLocalBox && shouldUseProceduralModel(id, validVariant)
-        );
+            void loadGlbReplacementForSlot(id, validVariant, origLocalBox)
+              .then((built) => {
+                if (callbacks?.isDisposed?.() || obj.userData.glbLoadToken !== loadToken) {
+                  disposeGlbModelGroup(built.group);
+                  return;
+                }
+                const prevModel = obj.userData.variantModelGroup as THREE.Group | undefined;
+                if (prevModel) {
+                  obj.remove(prevModel);
+                  disposeVariantModelGroup(prevModel);
+                }
+                const origChildren =
+                  (obj.userData.origChildren as THREE.Object3D[] | undefined) ?? obj.children;
+                for (const ch of origChildren) {
+                  ch.visible = false;
+                }
+                obj.add(built.group);
+                obj.userData.variantModelGroup = built.group;
+                obj.userData.hasGlbModel = true;
+                obj.userData.activePivotLocal = built.pivotLocal;
+                obj.userData.appliedVariantSig = appliedSig;
+                delete obj.userData.loadingVariantSig;
 
-        let attachedProcedural = false;
-        if (useProcedural && validVariant && bundle && origLocalBox) {
-          const built = buildVariantReplacementModel(id, validVariant, bundle, origLocalBox);
-          if (built) {
-            for (const ch of origChildren) {
-              ch.visible = false;
-            }
-            obj.add(built.group);
-            obj.userData.variantModelGroup = built.group;
-            obj.userData.activePivotLocal = built.pivotLocal;
-            attachedProcedural = true;
+                const latest = obj.userData.latestTransform as
+                  | { dx: number; dy: number; dz: number; rotY: number }
+                  | undefined;
+                applyEditableObjectTransform(
+                  obj,
+                  latest?.dx ?? dx,
+                  latest?.dy ?? dy,
+                  latest?.dz ?? dz,
+                  latest?.rotY ?? rotY
+                );
+                callbacks?.onAsyncModelApplied?.(id);
+              })
+              .catch((err) => {
+                if (callbacks?.isDisposed?.() || obj.userData.glbLoadToken !== loadToken) return;
+                delete obj.userData.loadingVariantSig;
+                const msg =
+                  err instanceof Error && err.message
+                    ? err.message
+                    : 'Не удалось загрузить GLB-модель.';
+                callbacks?.onAsyncModelError?.(id, validVariant.label, msg);
+              });
           }
-        }
+        } else {
+          cancelPendingGlb(obj);
+          delete obj.userData.hasGlbModel;
 
-        if (!attachedProcedural) {
-          for (const ch of origChildren) {
-            ch.visible = true;
+          // Dispose any previously attached procedural or GLB replacement model
+          const prevModel = obj.userData.variantModelGroup as THREE.Group | undefined;
+          if (prevModel) {
+            obj.remove(prevModel);
+            disposeVariantModelGroup(prevModel);
+            delete obj.userData.variantModelGroup;
+            delete obj.userData.activePivotLocal;
           }
-          obj.traverse((child) => {
-            if (child.userData?.isVariantModel) return;
-            if (!(child as THREE.Mesh).isMesh) return;
-            const mesh = child as THREE.Mesh;
-            const orig = mesh.userData.origMaterial as THREE.Material | THREE.Material[] | undefined;
-            if (!orig) return;
 
-            if (!bundle) {
-              mesh.material = orig;
-              return;
-            }
+          const origChildren =
+            (obj.userData.origChildren as THREE.Object3D[] | undefined) ?? obj.children;
+          const origLocalBox = obj.userData.origLocalBox as THREE.Box3 | undefined;
+          const useProcedural = Boolean(
+            validVariant && bundle && origLocalBox && shouldUseProceduralModel(id, validVariant)
+          );
 
-            const origSingle = Array.isArray(orig) ? null : orig;
-            const isDoubleSide = origSingle?.side === THREE.DoubleSide;
-            const hasPolyOffset = Boolean(origSingle?.polygonOffset);
-            const hasUv = Boolean(mesh.geometry?.attributes?.uv);
-
-            const pickPrimary = () => {
-              if (!hasUv) return bundle.primaryFlat;
-              if (isDoubleSide) return bundle.primaryDoubleSide;
-              if (hasPolyOffset) return bundle.primaryPolygonOffset;
-              return bundle.primary;
-            };
-
-            const role = (mesh.userData.variantRole as MeshVariantRole | undefined) ?? 'primary';
-            if (role === 'preserve') {
-              mesh.material = orig;
-            } else if (role === 'glass') {
-              // For solid wood/stone table replacements without glassTintHex, replace glass top with primary material
-              if (bundle.glass) {
-                mesh.material = bundle.glass;
-              } else if (objectType === 'table') {
-                mesh.material = pickPrimary();
-              } else {
-                mesh.material = orig;
+          let attachedProcedural = false;
+          if (useProcedural && validVariant && bundle && origLocalBox) {
+            const built = buildVariantReplacementModel(id, validVariant, bundle, origLocalBox);
+            if (built) {
+              for (const ch of origChildren) {
+                ch.visible = false;
               }
-            } else if (role === 'metal') {
-              mesh.material = isDoubleSide ? bundle.metalDoubleSide : bundle.metal;
-            } else if (role === 'secondary') {
-              mesh.material = bundle.secondary;
-            } else {
-              mesh.material = pickPrimary();
+              obj.add(built.group);
+              obj.userData.variantModelGroup = built.group;
+              obj.userData.activePivotLocal = built.pivotLocal;
+              attachedProcedural = true;
             }
-          });
-        }
+          }
 
-        obj.userData.appliedVariantSig = appliedSig;
+          if (!attachedProcedural) {
+            for (const ch of origChildren) {
+              ch.visible = true;
+            }
+            obj.traverse((child) => {
+              if (child.userData?.isVariantModel) return;
+              if (!(child as THREE.Mesh).isMesh) return;
+              const mesh = child as THREE.Mesh;
+              const orig = mesh.userData.origMaterial as THREE.Material | THREE.Material[] | undefined;
+              if (!orig) return;
+
+              if (!bundle) {
+                mesh.material = orig;
+                return;
+              }
+
+              const origSingle = Array.isArray(orig) ? null : orig;
+              const isDoubleSide = origSingle?.side === THREE.DoubleSide;
+              const hasPolyOffset = Boolean(origSingle?.polygonOffset);
+              const hasUv = Boolean(mesh.geometry?.attributes?.uv);
+
+              const pickPrimary = () => {
+                if (!hasUv) return bundle.primaryFlat;
+                if (isDoubleSide) return bundle.primaryDoubleSide;
+                if (hasPolyOffset) return bundle.primaryPolygonOffset;
+                return bundle.primary;
+              };
+
+              const role = (mesh.userData.variantRole as MeshVariantRole | undefined) ?? 'primary';
+              if (role === 'preserve') {
+                mesh.material = orig;
+              } else if (role === 'glass') {
+                // For solid wood/stone table replacements without glassTintHex, replace glass top with primary material
+                if (bundle.glass) {
+                  mesh.material = bundle.glass;
+                } else if (objectType === 'table') {
+                  mesh.material = pickPrimary();
+                } else {
+                  mesh.material = orig;
+                }
+              } else if (role === 'metal') {
+                mesh.material = isDoubleSide ? bundle.metalDoubleSide : bundle.metal;
+              } else if (role === 'secondary') {
+                mesh.material = bundle.secondary;
+              } else {
+                mesh.material = pickPrimary();
+              }
+            });
+          }
+
+          obj.userData.appliedVariantSig = appliedSig;
+        }
       }
 
-      applyEditableObjectTransform(obj, dx, dy, dz, rotY, validVariant?.dimensionsM);
+      applyEditableObjectTransform(
+        obj,
+        dx,
+        dy,
+        dz,
+        rotY,
+        hasGlb ? undefined : validVariant?.dimensionsM
+      );
     }
   });
 }

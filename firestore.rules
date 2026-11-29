@@ -270,6 +270,57 @@ service cloud.firestore {
         && (!('upperSectionRatio' in sh) || isFiniteBounds(sh.upperSectionRatio, 0.25, 0.75));
     }
 
+    function isValidCatalogPart(p) {
+      return p is map
+        && p.keys().hasAll(['kind', 'x', 'y', 'z', 'sx', 'sy', 'sz', 'mat'])
+        && p.keys().hasOnly([
+          'kind',
+          'axis',
+          'x',
+          'y',
+          'z',
+          'sx',
+          'sy',
+          'sz',
+          'mat',
+          'colorHex',
+          'rotX',
+          'rotY',
+          'rotZ'
+        ])
+        && p.kind in ['box', 'cylinder', 'torus', 'sphere', 'capsule']
+        && (!('axis' in p) || p.axis in ['x', 'y', 'z'])
+        && isFiniteBounds(p.x, -0.75, 0.75)
+        && isFiniteBounds(p.y, -0.1, 1.25)
+        && isFiniteBounds(p.z, -0.75, 0.75)
+        && isFiniteBounds(p.sx, 0.003, 1.35)
+        && isFiniteBounds(p.sy, 0.003, 1.35)
+        && isFiniteBounds(p.sz, 0.003, 1.35)
+        && p.mat in ['primary', 'secondary', 'metal', 'glass', 'emissive', 'dark']
+        && (!('colorHex' in p) || p.colorHex == '' || isValidHexColor(p.colorHex))
+        && (!('rotX' in p) || isFiniteBounds(p.rotX, -180, 180))
+        && (!('rotY' in p) || isFiniteBounds(p.rotY, -180, 180))
+        && (!('rotZ' in p) || isFiniteBounds(p.rotZ, -180, 180));
+    }
+
+    function isValidModelId(val) {
+      return val is string
+        && val.size() >= 1
+        && val.size() <= 120
+        && val.matches('^[a-zA-Z0-9._\\-]+$');
+    }
+
+    function isValidModelUrl(val) {
+      return val is string
+        && val.size() >= 5
+        && val.size() <= 300
+        && (
+          val.matches('^/models/[a-zA-Z0-9._\\-]+\\.glb$')
+          || val.matches('^/api/furniture3d/models/[a-zA-Z0-9._\\-]+\\.glb$')
+          || val.matches('^https?://[a-zA-Z0-9._:/%\\-]+\\.glb$')
+        );
+    }
+
     function isValidCatalogSpec(spec) {
       return spec is map
         && spec.keys().hasAll([
@@ -291,6 +342,13 @@ service cloud.firestore {
           'glassTintHex',
           'dimensionsM',
           'shape',
+          'parts',
+          'modelId',
+          'modelUrl',
+          'triangleCount',
+          'fileSizeBytes',
+          'generationTimeSec',
+          'yawFixDeg',
           'subtitle'
         ])
         && isValidHexColor(spec.primaryHex)
@@ -312,7 +370,19 @@ service cloud.firestore {
         && spec.subtitle.size() <= 120
         && (!('glassTintHex' in spec) || spec.glassTintHex == '' || isValidHexColor(spec.glassTintHex))
         && (!('dimensionsM' in spec) || isValidDimensionsVec3(spec.dimensionsM))
-        && (!('shape' in spec) || isValidCatalogShape(spec.shape));
+        && (!('shape' in spec) || isValidCatalogShape(spec.shape))
+        && (!('parts' in spec) || (
+          spec.parts is list
+          && spec.parts.size() >= 1
+          && spec.parts.size() <= 32
+          && isValidCatalogPart(spec.parts[0])
+        ))
+        && (!('modelId' in spec) || isValidModelId(spec.modelId))
+        && (!('modelUrl' in spec) || isValidModelUrl(spec.modelUrl))
+        && (!('triangleCount' in spec) || isFiniteBounds(spec.triangleCount, 0, 2000000))
+        && (!('fileSizeBytes' in spec) || isFiniteBounds(spec.fileSizeBytes, 0, 150000000))
+        && (!('generationTimeSec' in spec) || isFiniteBounds(spec.generationTimeSec, 0, 3600))
+        && (!('yawFixDeg' in spec) || spec.yawFixDeg in [-90, 0, 90, 180]);
     }
 
     function isValidCustomCatalogItem(data) {
@@ -335,6 +405,7 @@ service cloud.firestore {
           'specsText',
           'photos',
           'thumbnailUrl',
+          'preferredPhotoIndex',
           'status',
           'spec',
           'errorMessage',
@@ -349,6 +420,7 @@ service cloud.firestore {
         && data.photos is list && data.photos.size() >= 1 && data.photos.size() <= 4
         && isValidImageDataUrl(data.photos[0])
         && isValidImageDataUrl(data.thumbnailUrl)
+        && (!('preferredPhotoIndex' in data) || data.preferredPhotoIndex in [0, 1, 2, 3])
         && data.status in ['pending', 'synced', 'error']
         && (!('spec' in data) || isValidCatalogSpec(data.spec))
         && (!('errorMessage' in data) || (data.errorMessage is string && data.errorMessage.size() <= 300))

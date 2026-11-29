@@ -1,14 +1,15 @@
-import { ChangeEvent, DragEvent, FormEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { ChangeEvent, DragEvent, FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  Box,
   Check,
   Clock,
   ImagePlus,
+  Layers,
   Loader2,
   MessageSquareText,
   Plus,
   RefreshCw,
-  Star,
   Trash2,
   X,
 } from 'lucide-react';
@@ -16,31 +17,60 @@ import {
   EDITABLE_TYPE_META,
   EDITABLE_TYPE_ORDER,
   EditableObjectType,
+  GlbYawFixDeg,
 } from '../scene/objectCatalog';
 import {
+  checkFurniture3DHealth,
   compressCatalogPhoto,
   createCustomCatalogItem,
   CustomCatalogItem,
   CustomCatalogSpec,
   deleteCustomCatalogItem,
+  Furniture3DHealthStatus,
+  generateFurniture3DItem,
   generateThumbnailFromDataUrl,
+  rotateFurniture3DModelYaw,
   syncCustomCatalogItem,
 } from '../state/customCatalog';
+
+export interface TargetSceneObjectInfo {
+  id: string;
+  label: string;
+  type: EditableObjectType;
+}
 
 interface CatalogManagerModalProps {
   open: boolean;
   initialType?: EditableObjectType | null;
+  targetSceneObject?: TargetSceneObjectInfo | null;
   items: CustomCatalogItem[];
   loading: boolean;
   loadError: string;
   onItemsChange: (nextItems: CustomCatalogItem[]) => void;
   onPlaceInScene: (item: CustomCatalogItem) => void;
+  onReplaceSceneObject?: (objectId: string, item: CustomCatalogItem) => void;
   onClose: () => void;
 }
 
 interface DraftPhoto {
   photoDataUrl: string;
   thumbnailDataUrl: string;
+}
+
+type GenerationEngine = 'glb' | 'gemini';
+
+const YAW_OPTIONS: Array<[GlbYawFixDeg, string]> = [
+  [0, 'Фасад вперёд'],
+  [90, '90°'],
+  [180, '180°'],
+  [-90, '−90°'],
+];
+
+function formatFileSizeRu(bytes: number): string {
+  if (bytes >= 1_048_576) {
+    return `${(bytes / 1_048_576).toFixed(2)} МБ`;
+  }
+  return `${Math.max(1, Math.round(bytes / 1024))} КБ`;
 }
 
 function formatDimensionsCm(dims: [number, number, number]): string {
@@ -112,6 +142,9 @@ const HANDLE_STYLE_LABELS_RU: Record<string, string> = {
 };
 
 function formatShapeSummary(spec?: CustomCatalogSpec): string {
+  if (spec?.parts && spec.parts.length >= 2) {
+    return `3D-сборка · ${spec.parts.length} дет.`;
+  }
   const sh = spec?.shape;
   if (!sh) return '';
   const parts: string[] = [];
@@ -153,25 +186,33 @@ function formatShapeSummary(spec?: CustomCatalogSpec): string {
 export function CatalogManagerModal({
   open,
   initialType,
+  targetSceneObject,
   items,
   loading,
   loadError,
   onItemsChange,
   onPlaceInScene,
+  onReplaceSceneObject,
   onClose,
 }: CatalogManagerModalProps) {
   const [formType, setFormType] = useState<EditableObjectType>(initialType ?? 'sofa');
+  const [formEngine, setFormEngine] = useState<GenerationEngine>('glb');
   const [title, setTitle] = useState('');
   const [specsText, setSpecsText] = useState('');
   const [draftPhotos, setDraftPhotos] = useState<DraftPhoto[]>([]);
+  const [draftPreferredIdx, setDraftPreferredIdx] = useState<number | undefined>(undefined);
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const [isCompressing, setIsCompressing] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [formError, setFormError] = useState('');
 
   const [filterType, setFilterType] = useState<EditableObjectType | 'all'>('all');
-  const [syncingAll, setSyncingAll] = useState(false);
+  const [syncingAllEngine, setSyncingAllEngine] = useState<GenerationEngine | null>(null);
   const [syncingItemId, setSyncingItemId] = useState<string | null>(null);
+  const [generatingGlbItemId, setGeneratingGlbItemId] = useState<string | null>(null);
+  const [rotatingYawItemId, setRotatingYawItemId] = useState<string | null>(null);
+  const [cardPreferredIdx, setCardPreferredIdx] = useState<Record<string, number | undefined>>({});
+  const [retryCountdownSec, setRetryCountdownSec] = useState<number>(0);
   const [syncProgress, setSyncProgress] = useState('');
   const [syncNotice, setSyncNotice] = useState<{
     kind: 'ok' | 'error';
@@ -181,14 +222,43 @@ export function CatalogManagerModal({
   const [refiningItemId, setRefiningItemId] = useState<string | null>(null);
   const [refinementDrafts, setRefinementDrafts] = useState<Record<string, string>>({});
 
+  const [health, setHealth] = useState<Furniture3DHealthStatus | null>(null);
+  const [healthChecking, setHealthChecking] = useState(false);
+
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  useEffect(() => {
-    if (open && initialType) {
-      setFormType(initialType);
-      setFilterType(initialType);
+  const refreshHealth = useCallback(async () => {
+    setHealthChecking(true);
+    try {
+      const next = await checkFurniture3DHealth();
+      setHealth(next);
+    } finally {
+      setHealthChecking(false);
     }
-  }, [open, initialType]);
+  }, []);
+
+  useEffect(() => {
+    if (open) {
+      void refreshHealth();
+    }
+  }, [open, refreshHealth]);
+
+  useEffect(() => {
+    if (open && (targetSceneObject?.type || initialType)) {
+      const t = targetSceneObject?.type ?? initialType ?? 'sofa';
+      setFormType(t);
+      setFilterType(t);
+    }
+  }, [open, initialType, targetSceneObject]);
+
+  // Live Retry-After countdown for HTTP 429 queue-full responses
+  useEffect(() => {
+    if (retryCountdownSec <= 0) return;
+    const timer = window.setInterval(() => {
+      setRetryCountdownSec((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [retryCountdownSec]);
 
   // Close on Escape
   useEffect(() => {
@@ -208,6 +278,12 @@ export function CatalogManagerModal({
     () => items.filter((item) => item.status !== 'synced'),
     [items]
   );
+
+  const anyBusy =
+    Boolean(syncingAllEngine) ||
+    Boolean(syncingItemId) ||
+    Boolean(generatingGlbItemId) ||
+    Boolean(rotatingYawItemId);
 
   const countByType = useMemo(() => {
     const counts = new Map<EditableObjectType, number>();
@@ -283,53 +359,51 @@ export function CatalogManagerModal({
     }
   };
 
-  const handleSetPrimaryPhoto = (idx: number) => {
-    if (idx <= 0) return;
-    setDraftPhotos((prev) => {
-      if (idx >= prev.length) return prev;
-      const picked = prev[idx];
-      return [picked, ...prev.filter((_, i) => i !== idx)];
-    });
+  const handleToggleFrontalPhoto = (idx: number) => {
+    setDraftPreferredIdx((prev) => (prev === idx ? undefined : idx));
   };
 
   const handleRemoveDraftPhoto = (idx: number) => {
     setDraftPhotos((prev) => prev.filter((_, i) => i !== idx));
+    setDraftPreferredIdx((prev) => {
+      if (prev === undefined) return undefined;
+      if (prev === idx) return undefined;
+      return prev > idx ? prev - 1 : prev;
+    });
   };
 
-  const handleAddSubmit = async (e: FormEvent) => {
-    e.preventDefault();
+  const createDraftCatalogItem = async (): Promise<CustomCatalogItem | null> => {
     const cleanTitle = title.trim();
     if (!cleanTitle) {
       setFormError('Укажите название предмета.');
-      return;
+      return null;
     }
     if (draftPhotos.length === 0) {
       setFormError('Добавьте хотя бы 1 фото предмета.');
-      return;
+      return null;
     }
 
     setFormError('');
     setSyncNotice(null);
     setIsSaving(true);
     try {
+      const thumbSource = draftPhotos[draftPreferredIdx ?? 0] ?? draftPhotos[0];
       const primaryThumb =
-        draftPhotos[0].thumbnailDataUrl ||
-        (await generateThumbnailFromDataUrl(draftPhotos[0].photoDataUrl));
+        thumbSource.thumbnailDataUrl ||
+        (await generateThumbnailFromDataUrl(thumbSource.photoDataUrl));
       const created = await createCustomCatalogItem({
         type: formType,
         title: cleanTitle,
         specsText: specsText.trim(),
         photos: draftPhotos.map((p) => p.photoDataUrl),
         thumbnailUrl: primaryThumb,
+        ...(draftPreferredIdx !== undefined ? { preferredPhotoIndex: draftPreferredIdx } : {}),
       });
-      onItemsChange([created, ...items]);
       setTitle('');
       setSpecsText('');
       setDraftPhotos([]);
-      setSyncNotice({
-        kind: 'ok',
-        text: `«${created.title}» добавлен в список. Нажмите «Синхронизировать», чтобы перенести его в 3D-сцену.`,
-      });
+      setDraftPreferredIdx(undefined);
+      return created;
     } catch (err) {
       const raw = err instanceof Error ? err.message : '';
       setFormError(
@@ -337,23 +411,228 @@ export function CatalogManagerModal({
           ? 'База отклонила запись. Проверьте размер фото или обновите страницу.'
           : 'Не удалось сохранить предмет в базу. Проверьте соединение.'
       );
+      return null;
     } finally {
       setIsSaving(false);
     }
   };
 
-  const handleSyncAllNew = async () => {
-    if (syncingAll || syncingItemId) return;
+  const handleAddOnlySubmit = async () => {
+    if (isSaving || isCompressing || anyBusy) return;
+    const created = await createDraftCatalogItem();
+    if (!created) return;
+    onItemsChange([created, ...items]);
+    setSyncNotice({
+      kind: 'ok',
+      text: `«${created.title}» добавлен в список. Нажмите «GLB» или «Gemini» на карточке предмета.`,
+    });
+  };
+
+  const runGlbGenerationForItem = async (
+    target: CustomCatalogItem,
+    currentList: CustomCatalogItem[],
+    preferredIdxOverride?: number | null,
+    autoReplaceTarget?: TargetSceneObjectInfo | null
+  ) => {
+    setGeneratingGlbItemId(target.id);
+    setSyncProgress(
+      `Генерация 3D (GLB): ${target.title}… Первый запрос может занять больше времени из-за загрузки весов.`
+    );
+    setSyncNotice(null);
+    try {
+      const result = await generateFurniture3DItem(target, {
+        ...(preferredIdxOverride !== undefined
+          ? { preferredPhotoIndex: preferredIdxOverride }
+          : {}),
+      });
+      const nextList = currentList.map((it) => (it.id === result.item.id ? result.item : it));
+      onItemsChange(nextList);
+
+      if (result.ok && result.item.spec?.modelId) {
+        const s = result.item.spec;
+        const stats = [
+          s.dimensionsM ? formatDimensionsCm(s.dimensionsM) : null,
+          s.triangleCount !== undefined
+            ? `${s.triangleCount.toLocaleString('ru-RU')} треуг.`
+            : null,
+          s.fileSizeBytes !== undefined ? formatFileSizeRu(s.fileSizeBytes) : null,
+          s.generationTimeSec !== undefined ? `${s.generationTimeSec} с` : null,
+        ]
+          .filter(Boolean)
+          .join(' · ');
+
+        if (
+          autoReplaceTarget &&
+          autoReplaceTarget.type === result.item.type &&
+          onReplaceSceneObject
+        ) {
+          onReplaceSceneObject(autoReplaceTarget.id, result.item);
+        } else {
+          setSyncNotice({
+            kind: 'ok',
+            text: `GLB-модель «${result.item.title}» готова (${stats || 'загружена'}).`,
+          });
+        }
+      } else {
+        if (result.statusCode === 429 && result.retryAfterSec) {
+          setRetryCountdownSec(result.retryAfterSec);
+        }
+        setSyncNotice({
+          kind: 'error',
+          text: result.error || 'Не удалось сгенерировать 3D-модель.',
+        });
+      }
+      void refreshHealth();
+    } catch {
+      setSyncNotice({
+        kind: 'error',
+        text: 'Не удалось сохранить сгенерированную GLB-модель. Текущая модель в сцене сохранена.',
+      });
+    } finally {
+      setGeneratingGlbItemId(null);
+      setSyncProgress('');
+    }
+  };
+
+  const runGeminiGenerationForItem = async (
+    target: CustomCatalogItem,
+    currentList: CustomCatalogItem[],
+    feedbackOverride?: string,
+    autoReplaceTarget?: TargetSceneObjectInfo | null
+  ) => {
+    setSyncingItemId(target.id);
+    setSyncProgress(
+      feedbackOverride?.trim()
+        ? `Перегенерация в Gemini с учётом правок: ${target.title}…`
+        : `Генерация 3D (Gemini): ${target.title}…`
+    );
+    setSyncNotice(null);
+    try {
+      const updated = await syncCustomCatalogItem(target, feedbackOverride);
+      const nextList = currentList.map((it) => (it.id === updated.id ? updated : it));
+      onItemsChange(nextList);
+
+      if (updated.status === 'synced' && !updated.errorMessage) {
+        setRefiningItemId((cur) => (cur === target.id ? null : cur));
+        setRefinementDrafts((prev) => ({
+          ...prev,
+          [target.id]: updated.refinementNotes ?? '',
+        }));
+        if (
+          autoReplaceTarget &&
+          autoReplaceTarget.type === updated.type &&
+          onReplaceSceneObject
+        ) {
+          onReplaceSceneObject(autoReplaceTarget.id, updated);
+        } else {
+          setSyncNotice({
+            kind: 'ok',
+            text: feedbackOverride?.trim()
+              ? `Gemini: «${updated.title}» перегенерирован с учётом правок и обновлён в 3D-сцене.`
+              : `Gemini: модель «${updated.title}» готова и доступна в 3D-сцене.`,
+          });
+        }
+      } else {
+        setSyncNotice({
+          kind: 'error',
+          text: updated.errorMessage || 'Не удалось сгенерировать модель через Gemini.',
+        });
+      }
+    } catch (err) {
+      const raw = err instanceof Error ? err.message : '';
+      setSyncNotice({
+        kind: 'error',
+        text:
+          raw.includes('permission') || raw.includes('PERMISSION_DENIED')
+            ? 'База данных отклонила сохранение 3D-параметров. Обновите страницу и повторите.'
+            : 'Не удалось сохранить модель Gemini. Проверьте соединение и повторите.',
+      });
+    } finally {
+      setSyncingItemId(null);
+      setSyncProgress('');
+    }
+  };
+
+  const handleCreateAndGenerate = async (e: FormEvent) => {
+    e.preventDefault();
+    if (isSaving || isCompressing || anyBusy) return;
+    if (formEngine === 'glb' && retryCountdownSec > 0) return;
+
+    const created = await createDraftCatalogItem();
+    if (!created) return;
+    const nextList = [created, ...items];
+    onItemsChange(nextList);
+
+    if (formEngine === 'glb') {
+      await runGlbGenerationForItem(
+        created,
+        nextList,
+        created.preferredPhotoIndex ?? null,
+        targetSceneObject
+      );
+    } else {
+      await runGeminiGenerationForItem(created, nextList, undefined, targetSceneObject);
+    }
+  };
+
+  const handleGenerateGlbExisting = async (item: CustomCatalogItem) => {
+    if (anyBusy || deletingId || retryCountdownSec > 0) return;
+    const hasOverride = Object.prototype.hasOwnProperty.call(cardPreferredIdx, item.id);
+    const chosenIdx = hasOverride
+      ? (cardPreferredIdx[item.id] ?? null)
+      : (item.preferredPhotoIndex ?? null);
+    await runGlbGenerationForItem(item, items, chosenIdx, null);
+  };
+
+  const handleRotateItemYaw = async (item: CustomCatalogItem, yawFixDeg: GlbYawFixDeg) => {
+    if (anyBusy || deletingId || !item.spec?.modelId) return;
+    setRotatingYawItemId(item.id);
+    setSyncProgress(`Поворот фасада GLB (${yawFixDeg}°) для «${item.title}»…`);
+    setSyncNotice(null);
+    try {
+      const result = await rotateFurniture3DModelYaw(item, yawFixDeg);
+      if (result.ok) {
+        onItemsChange(items.map((it) => (it.id === result.item.id ? result.item : it)));
+        const dimsText = result.item.spec?.dimensionsM
+          ? ` · ${formatDimensionsCm(result.item.spec.dimensionsM)}`
+          : '';
+        setSyncNotice({
+          kind: 'ok',
+          text: `Ориентация «${result.item.title}» обновлена (${yawFixDeg}°${dimsText}). Модель перезагружается в сцене.`,
+        });
+      } else {
+        if (result.statusCode === 429 && result.retryAfterSec) {
+          setRetryCountdownSec(result.retryAfterSec);
+        }
+        setSyncNotice({
+          kind: 'error',
+          text: result.error || 'Не удалось повернуть GLB-модель.',
+        });
+      }
+    } catch {
+      setSyncNotice({
+        kind: 'error',
+        text: 'Не удалось сохранить новую ориентацию GLB-модели.',
+      });
+    } finally {
+      setRotatingYawItemId(null);
+      setSyncProgress('');
+    }
+  };
+
+  const handleBatchGeneratePending = async (engine: GenerationEngine) => {
+    if (anyBusy) return;
+    if (engine === 'glb' && retryCountdownSec > 0) return;
     const queue = items.filter((item) => item.status !== 'synced');
     if (queue.length === 0) {
       setSyncNotice({
         kind: 'ok',
-        text: 'Все предметы из списка уже синхронизированы и доступны в 3D-сцене.',
+        text: 'Все предметы из списка уже имеют 3D-модель. Для перегенерации используйте кнопки «GLB» или «Gemini» на карточке.',
       });
       return;
     }
 
-    setSyncingAll(true);
+    setSyncingAllEngine(engine);
     setSyncNotice(null);
     let working = [...items];
     let okCount = 0;
@@ -362,50 +641,88 @@ export function CatalogManagerModal({
 
     for (let i = 0; i < queue.length; i++) {
       const target = queue[i];
-      setSyncingItemId(target.id);
-      setSyncProgress(`Анализ ${i + 1} из ${queue.length}: ${target.title}…`);
+      if (engine === 'glb') {
+        setGeneratingGlbItemId(target.id);
+        setSyncProgress(`GLB ${i + 1} из ${queue.length}: ${target.title}…`);
+        try {
+          const hasOverride = Object.prototype.hasOwnProperty.call(cardPreferredIdx, target.id);
+          const chosenIdx = hasOverride
+            ? (cardPreferredIdx[target.id] ?? null)
+            : (target.preferredPhotoIndex ?? null);
+          const result = await generateFurniture3DItem(target, {
+            preferredPhotoIndex: chosenIdx,
+          });
+          working = working.map((it) => (it.id === result.item.id ? result.item : it));
+          onItemsChange(working);
 
-      try {
-        const updated = await syncCustomCatalogItem(target);
-        working = working.map((it) => (it.id === updated.id ? updated : it));
-        onItemsChange(working);
-
-        if (updated.status === 'synced') {
-          okCount += 1;
-        } else {
-          errCount += 1;
-          lastError = updated.errorMessage || 'Неизвестная ошибка анализа.';
-          // Stop early on hard quota/key error instead of spamming remaining items
-          if (
-            lastError.includes('GEMINI_API_KEY') ||
-            lastError.includes('лимит')
-          ) {
-            break;
+          if (result.ok) {
+            okCount += 1;
+          } else {
+            errCount += 1;
+            lastError = result.error || 'Ошибка генерации GLB.';
+            if (result.statusCode === 429 && result.retryAfterSec) {
+              setRetryCountdownSec(result.retryAfterSec);
+            }
+            // Never hammer GPU server on auth, queue-full, or unavailable errors
+            if (
+              result.statusCode === 401 ||
+              result.statusCode === 429 ||
+              result.statusCode === 503
+            ) {
+              break;
+            }
           }
+        } catch {
+          errCount += 1;
+          lastError = 'Не удалось сохранить GLB-модель. Проверьте соединение.';
+          break;
         }
-      } catch (err) {
-        errCount += 1;
-        const raw = err instanceof Error ? err.message : '';
-        lastError =
-          raw.includes('permission') || raw.includes('PERMISSION_DENIED')
-            ? 'База данных отклонила сохранение 3D-параметров. Попробуйте обновить страницу.'
-            : 'Не удалось сохранить результат генерации в базу. Попробуйте ещё раз.';
+      } else {
+        setSyncingItemId(target.id);
+        setSyncProgress(`Gemini ${i + 1} из ${queue.length}: ${target.title}…`);
+        try {
+          const updated = await syncCustomCatalogItem(target);
+          working = working.map((it) => (it.id === updated.id ? updated : it));
+          onItemsChange(working);
+
+          if (updated.status === 'synced' && !updated.errorMessage) {
+            okCount += 1;
+          } else {
+            errCount += 1;
+            lastError = updated.errorMessage || 'Неизвестная ошибка анализа.';
+            if (lastError.includes('GEMINI_API_KEY') || lastError.includes('лимит')) {
+              break;
+            }
+          }
+        } catch (err) {
+          errCount += 1;
+          const raw = err instanceof Error ? err.message : '';
+          lastError =
+            raw.includes('permission') || raw.includes('PERMISSION_DENIED')
+              ? 'База данных отклонила сохранение 3D-параметров. Попробуйте обновить страницу.'
+              : 'Не удалось сохранить результат генерации в базу. Попробуйте ещё раз.';
+        }
       }
     }
 
-    setSyncingAll(false);
+    setSyncingAllEngine(null);
     setSyncingItemId(null);
+    setGeneratingGlbItemId(null);
     setSyncProgress('');
+    if (engine === 'glb') {
+      void refreshHealth();
+    }
 
+    const engineLabel = engine === 'glb' ? 'GLB' : 'Gemini';
     if (errCount === 0) {
       setSyncNotice({
         kind: 'ok',
-        text: `Готово: добавлено в 3D-сцену ${okCount} ${okCount === 1 ? 'предмет' : okCount < 5 ? 'предмета' : 'предметов'}. Теперь они доступны в меню «Заменить» по двойному клику.`,
+        text: `${engineLabel}: сгенерировано ${okCount} ${okCount === 1 ? 'предмет' : okCount < 5 ? 'предмета' : 'предметов'}. Доступны в меню «Заменить».`,
       });
     } else if (okCount > 0) {
       setSyncNotice({
         kind: 'error',
-        text: `Синхронизировано: ${okCount}, с ошибкой: ${errCount}. ${lastError}`,
+        text: `${engineLabel}: готово ${okCount}, с ошибкой ${errCount}. ${lastError}`,
       });
     } else {
       setSyncNotice({
@@ -428,52 +745,12 @@ export function CatalogManagerModal({
   };
 
   const handleResyncSingle = async (item: CustomCatalogItem, feedbackOverride?: string) => {
-    if (syncingAll || syncingItemId) return;
-    setSyncingItemId(item.id);
-    setSyncProgress(
-      feedbackOverride?.trim()
-        ? `Перегенерация с учётом правок: ${item.title}…`
-        : `Анализ: ${item.title}…`
-    );
-    setSyncNotice(null);
-    try {
-      const updated = await syncCustomCatalogItem(item, feedbackOverride);
-      onItemsChange(items.map((it) => (it.id === updated.id ? updated : it)));
-      if (updated.status === 'synced') {
-        setRefiningItemId((cur) => (cur === item.id ? null : cur));
-        setRefinementDrafts((prev) => ({
-          ...prev,
-          [item.id]: updated.refinementNotes ?? '',
-        }));
-        setSyncNotice({
-          kind: 'ok',
-          text: feedbackOverride?.trim()
-            ? `«${updated.title}» перегенерирован с учётом ваших правок и обновлён в 3D-сцене.`
-            : `«${updated.title}» синхронизирован и доступен в 3D-сцене.`,
-        });
-      } else {
-        setSyncNotice({
-          kind: 'error',
-          text: updated.errorMessage || 'Не удалось синхронизировать предмет.',
-        });
-      }
-    } catch (err) {
-      const raw = err instanceof Error ? err.message : '';
-      setSyncNotice({
-        kind: 'error',
-        text:
-          raw.includes('permission') || raw.includes('PERMISSION_DENIED')
-            ? 'База данных отклонила сохранение обновлённой 3D-модели. Обновите страницу и повторите.'
-            : 'Не удалось сохранить перегенерированный предмет. Проверьте соединение и попробуйте ещё раз.',
-      });
-    } finally {
-      setSyncingItemId(null);
-      setSyncProgress('');
-    }
+    if (anyBusy || deletingId) return;
+    await runGeminiGenerationForItem(item, items, feedbackOverride, null);
   };
 
   const handleDelete = async (item: CustomCatalogItem) => {
-    if (deletingId || syncingAll) return;
+    if (deletingId || anyBusy) return;
     setDeletingId(item.id);
     try {
       await deleteCustomCatalogItem(item.id);
@@ -502,39 +779,67 @@ export function CatalogManagerModal({
         onClick={(e) => e.stopPropagation()}
         className="flex max-h-[92dvh] w-full max-w-[1040px] flex-col border border-white/15 bg-[#161918] text-[#ecebe5] shadow-2xl"
       >
-        {/* Top Header + Primary Sync CTA */}
+        {/* Top Header + Dual Batch Generation Actions */}
         <header className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 bg-[#131615] px-4 py-3">
           <div className="min-w-0">
             <h2 className="text-sm font-semibold tracking-tight text-[#f3f2ed] sm:text-[15px]">
-              Свой каталог предметов и синхронизация с 3D
+              {targetSceneObject
+                ? `3D-замена предмета: ${targetSceneObject.label}`
+                : 'Свой каталог и генерация 3D'}
             </h2>
             <p className="mt-0.5 text-[11px] text-[#9b9a92]">
-              Добавьте фото и свободное описание с размерами · «Синхронизировать» добавит новые позиции в 3D (уже добавленные пропускаются)
+              Для любого предмета можно выбрать генерацию через локальный 3D-сервер (GLB) или облачный Gemini (процедурная 3D-модель)
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
-              onClick={handleSyncAllNew}
-              disabled={syncingAll || Boolean(syncingItemId) || loading}
-              className={`flex items-center gap-2 border px-3 py-1.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
+              onClick={() => void handleBatchGeneratePending('glb')}
+              disabled={anyBusy || loading || unsyncedItems.length === 0 || retryCountdownSec > 0}
+              className={`flex items-center gap-1.5 whitespace-nowrap border px-2.5 py-1.5 text-[11px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
                 unsyncedItems.length > 0
-                  ? 'border-[#89a692] bg-[#2a3b30] text-[#f0f7f2] hover:bg-[#354c3d]'
-                  : 'border-white/12 bg-[#1e2220] text-[#b4c2b8] hover:border-white/25 hover:text-white'
+                  ? 'border-[#89a692] bg-[#26382c] text-[#f0f7f2] hover:bg-[#314839]'
+                  : 'border-white/12 bg-[#1e2220] text-[#b4c2b8]'
               }`}
+              title="Сгенерировать все ожидающие предметы через локальный 3D-сервер (GLB)"
             >
-              {syncingAll ? (
+              {syncingAllEngine === 'glb' ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin text-[#a8cbb3]" />
               ) : (
-                <RefreshCw className="h-3.5 w-3.5 text-[#a8cbb3]" />
+                <Box className="h-3.5 w-3.5 text-[#a8cbb3]" />
               )}
               <span>
-                {syncingAll
-                  ? 'Синхронизация…'
+                {syncingAllEngine === 'glb'
+                  ? 'GLB…'
                   : unsyncedItems.length > 0
-                    ? `Синхронизировать (${unsyncedItems.length} нов.)`
-                    : 'Синхронизировать'}
+                    ? `Новые → GLB (${unsyncedItems.length})`
+                    : 'Новые → GLB'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleBatchGeneratePending('gemini')}
+              disabled={anyBusy || loading || unsyncedItems.length === 0}
+              className={`flex items-center gap-1.5 whitespace-nowrap border px-2.5 py-1.5 text-[11px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+                unsyncedItems.length > 0
+                  ? 'border-[#7c94a8] bg-[#1f2c36] text-[#eef5fa] hover:bg-[#293a47]'
+                  : 'border-white/12 bg-[#1e2220] text-[#b4c2b8]'
+              }`}
+              title="Сгенерировать все ожидающие предметы через Gemini (процедурная 3D-модель)"
+            >
+              {syncingAllEngine === 'gemini' ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-[#a6c4db]" />
+              ) : (
+                <Layers className="h-3.5 w-3.5 text-[#a6c4db]" />
+              )}
+              <span>
+                {syncingAllEngine === 'gemini'
+                  ? 'Gemini…'
+                  : unsyncedItems.length > 0
+                    ? `Новые → Gemini (${unsyncedItems.length})`
+                    : 'Новые → Gemini'}
               </span>
             </button>
 
@@ -550,8 +855,53 @@ export function CatalogManagerModal({
           </div>
         </header>
 
-        {/* Live Progress / Result Banner */}
-        {(syncProgress || syncNotice || loadError) && (
+        {/* Furniture 3D GPU Server Health Strip */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[#151917] px-4 py-1.5 text-[11px]">
+          <div className="flex min-w-0 items-center gap-2">
+            <span
+              className={`h-2 w-2 shrink-0 ${
+                healthChecking
+                  ? 'bg-[#b7b4a8]'
+                  : health?.ok
+                    ? health.busy
+                      ? 'bg-[#e4b468]'
+                      : 'bg-[#7dc094]'
+                    : 'bg-[#c97a7a]'
+              }`}
+            />
+            <span className="truncate text-[#d5dad6]">
+              {healthChecking && !health
+                ? 'Проверка 3D-сервера (Furniture 3D API)…'
+                : health?.ok
+                  ? [
+                      health.busy
+                        ? '3D-сервер занят задачей (следующий запрос встанет в очередь)'
+                        : '3D-сервер готов',
+                      health.gpu || null,
+                      health.vramFreeMb !== undefined
+                        ? `свободно ${health.vramFreeMb} МБ VRAM`
+                        : null,
+                      health.backend || null,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')
+                  : health?.error ||
+                    '3D-сервер не настроен (укажите FURNITURE_3D_API_URL и FURNITURE_3D_API_TOKEN в настройках сервера).'}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void refreshHealth()}
+            disabled={healthChecking}
+            className="flex shrink-0 items-center gap-1 border border-white/10 bg-[#1d211f] px-2 py-0.5 text-[10px] text-[#b8c4bc] transition-colors hover:border-white/25 hover:text-white disabled:opacity-50"
+          >
+            <RefreshCw className={`h-2.5 w-2.5 ${healthChecking ? 'animate-spin' : ''}`} />
+            <span>Обновить</span>
+          </button>
+        </div>
+
+        {/* Live Progress / Result / 429 Retry-After Banner */}
+        {(syncProgress || syncNotice || loadError || retryCountdownSec > 0) && (
           <div
             className={`flex items-center justify-between gap-2 border-b px-4 py-2 text-[11.5px] ${
               loadError || syncNotice?.kind === 'error'
@@ -567,8 +917,13 @@ export function CatalogManagerModal({
               ) : (
                 <Check className="h-3.5 w-3.5 shrink-0 text-[#9cb8a4]" />
               )}
-              <span className="truncate">
+              <span className="min-w-0 leading-snug">
                 {syncProgress || loadError || syncNotice?.text}
+                {retryCountdownSec > 0 && !syncProgress && (
+                  <span className="font-mono-nums ml-2 text-[#f0d095]">
+                    (повтор через {retryCountdownSec} с)
+                  </span>
+                )}
               </span>
             </div>
             {syncNotice && !syncProgress && (
@@ -584,15 +939,15 @@ export function CatalogManagerModal({
         )}
 
         {/* Main 2-Column Body */}
-        <div className="grid min-h-0 flex-1 grid-cols-1 overflow-y-auto lg:grid-cols-[368px_1fr] lg:overflow-hidden">
-          {/* LEFT: Add New Custom Item Form */}
+        <div className="grid min-h-0 flex-1 grid-cols-1 overflow-y-auto lg:grid-cols-[378px_1fr] lg:overflow-hidden">
+          {/* LEFT: Add New Custom Item + Engine Choice (GLB or Gemini) */}
           <form
-            onSubmit={handleAddSubmit}
+            onSubmit={handleCreateAndGenerate}
             className="flex flex-col gap-3 border-b border-white/10 bg-[#151817] p-4 lg:overflow-y-auto lg:border-r lg:border-b-0"
           >
             <div className="flex items-center justify-between">
               <h3 className="text-[11px] font-semibold tracking-wide text-[#aebcb2] uppercase">
-                Новый предмет
+                {targetSceneObject ? `Новая модель для «${targetSceneObject.label}»` : 'Новый предмет'}
               </h3>
               <span className="text-[10px] text-[#7f8781]">
                 Сохраняется в облако
@@ -668,9 +1023,9 @@ export function CatalogManagerModal({
                 <span className="text-[11px] font-medium text-[#c9c7bf]">
                   Фотографии предмета ({draftPhotos.length}/4)
                 </span>
-                {draftPhotos.length > 1 && (
+                {draftPhotos.length > 0 && (
                   <span className="text-[10px] text-[#8d9d92]">
-                    Клик по фото — сделать главным
+                    Клик — выбрать фронтальное фото
                   </span>
                 )}
               </div>
@@ -713,55 +1068,55 @@ export function CatalogManagerModal({
                       : 'Нажмите или перетащите фото сюда'}
                 </div>
                 <div className="text-[10px] text-[#838b85]">
-                  Можно несколько ракурсов (JPG, PNG, WebP)
+                  JPEG, PNG, WebP · автопроверка лимита 15 МБ
                 </div>
               </div>
 
               {draftPhotos.length > 0 && (
                 <div className="mt-2 grid grid-cols-4 gap-1.5">
-                  {draftPhotos.map((photo, idx) => (
-                    <div
-                      key={idx}
-                      className={`group relative aspect-[4/3] overflow-hidden border ${
-                        idx === 0
-                          ? 'border-[#7a9181]'
-                          : 'border-white/12 hover:border-white/30'
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => handleSetPrimaryPhoto(idx)}
-                        className="h-full w-full"
-                        title={
-                          idx === 0
-                            ? 'Главное мини-фото для каталога'
-                            : 'Сделать главным мини-фото'
-                        }
+                  {draftPhotos.map((photo, idx) => {
+                    const isFrontal = draftPreferredIdx === idx;
+                    return (
+                      <div
+                        key={idx}
+                        className={`group relative aspect-[4/3] overflow-hidden border ${
+                          isFrontal
+                            ? 'border-[#89b597]'
+                            : 'border-white/12 hover:border-white/30'
+                        }`}
                       >
-                        <img
-                          src={photo.thumbnailDataUrl}
-                          alt={`Фото ${idx + 1}`}
-                          className="h-full w-full object-cover"
-                        />
-                      </button>
-                      {idx === 0 && (
-                        <span
-                          className="pointer-events-none absolute top-0.5 left-0.5 flex items-center gap-0.5 bg-[#151817]/90 px-1 py-0.5 text-[8.5px] font-semibold text-[#a5c6af]"
-                          title="Главное фото"
+                        <button
+                          type="button"
+                          onClick={() => handleToggleFrontalPhoto(idx)}
+                          className="h-full w-full"
+                          title={
+                            isFrontal
+                              ? 'Фронтальное фото (нажмите, чтобы снять выбор)'
+                              : 'Выбрать как фронтальное фото для 3D-генерации'
+                          }
                         >
-                          <Star className="h-2.5 w-2.5 fill-[#a5c6af]" />
-                        </span>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveDraftPhoto(idx)}
-                        className="absolute top-0.5 right-0.5 flex h-4 w-4 items-center justify-center bg-black/80 text-white/80 hover:bg-[#5c2525] hover:text-white"
-                        aria-label="Удалить фото"
-                      >
-                        <X className="h-2.5 w-2.5" />
-                      </button>
-                    </div>
-                  ))}
+                          <img
+                            src={photo.thumbnailDataUrl}
+                            alt={`Фото ${idx + 1}`}
+                            className="h-full w-full object-cover"
+                          />
+                        </button>
+                        {isFrontal && (
+                          <span className="pointer-events-none absolute top-0.5 left-0.5 bg-[#18281e]/92 px-1 py-0.5 text-[8.5px] font-semibold text-[#b9e2c5]">
+                            Фронт
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveDraftPhoto(idx)}
+                          className="absolute top-0.5 right-0.5 flex h-4 w-4 items-center justify-center bg-black/80 text-white/80 hover:bg-[#5c2525] hover:text-white"
+                          aria-label="Удалить фото"
+                        >
+                          <X className="h-2.5 w-2.5" />
+                        </button>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -772,18 +1127,103 @@ export function CatalogManagerModal({
               </div>
             )}
 
-            <button
-              type="submit"
-              disabled={isSaving || isCompressing}
-              className="mt-auto flex items-center justify-center gap-2 border border-[#7a9181]/70 bg-[#233128] px-3 py-2 text-xs font-semibold text-[#eef5f0] transition-colors hover:bg-[#2e4134] hover:text-white disabled:cursor-not-allowed disabled:opacity-55"
-            >
-              {isSaving ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Plus className="h-3.5 w-3.5" />
-              )}
-              <span>{isSaving ? 'Сохранение…' : 'Добавить в список'}</span>
-            </button>
+            {/* Generation Engine Selector (Always Explicit) */}
+            <div>
+              <span className="mb-1 block text-[11px] font-medium text-[#c9c7bf]">
+                Способ генерации 3D
+              </span>
+              <div
+                className="grid grid-cols-2 gap-1 bg-[#111413] p-1 border border-white/10"
+                role="radiogroup"
+                aria-label="Способ генерации 3D"
+              >
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={formEngine === 'glb'}
+                  onClick={() => setFormEngine('glb')}
+                  disabled={anyBusy || isSaving}
+                  className={`flex items-center justify-center gap-1.5 whitespace-nowrap px-2 py-1.5 text-[11px] font-semibold transition-colors disabled:opacity-50 ${
+                    formEngine === 'glb'
+                      ? 'border border-[#89a692] bg-[#25362b] text-[#f2faf5]'
+                      : 'border border-transparent text-[#9ea6a0] hover:text-white'
+                  }`}
+                >
+                  <Box className="h-3.5 w-3.5 shrink-0" />
+                  <span>GLB (сервер)</span>
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={formEngine === 'gemini'}
+                  onClick={() => setFormEngine('gemini')}
+                  disabled={anyBusy || isSaving}
+                  className={`flex items-center justify-center gap-1.5 whitespace-nowrap px-2 py-1.5 text-[11px] font-semibold transition-colors disabled:opacity-50 ${
+                    formEngine === 'gemini'
+                      ? 'border border-[#7c94a8] bg-[#1f2c36] text-[#eff6fc]'
+                      : 'border border-transparent text-[#9ea6a0] hover:text-white'
+                  }`}
+                >
+                  <Layers className="h-3.5 w-3.5 shrink-0" />
+                  <span>Gemini (3D)</span>
+                </button>
+              </div>
+              <p className="mt-1 text-[10px] leading-snug text-[#848d87]">
+                {formEngine === 'glb'
+                  ? 'Локальный GPU-сервер: строит реальный 3D-меш GLB по фото и размерам.'
+                  : 'Облачный Gemini: собирает процедурную 3D-модель с возможностью текстовых правок.'}
+              </p>
+            </div>
+
+            <div className="mt-auto flex flex-col gap-1.5">
+              <button
+                type="submit"
+                disabled={
+                  isSaving ||
+                  isCompressing ||
+                  anyBusy ||
+                  (formEngine === 'glb' && retryCountdownSec > 0)
+                }
+                className={`flex items-center justify-center gap-2 border px-3 py-2 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-55 ${
+                  formEngine === 'glb'
+                    ? 'border-[#89a692] bg-[#283b2f] text-[#eef7f1] hover:bg-[#334d3d] hover:text-white'
+                    : 'border-[#7c94a8] bg-[#20303b] text-[#eef5fa] hover:bg-[#2a3f4d] hover:text-white'
+                }`}
+              >
+                {isSaving || Boolean(generatingGlbItemId) || Boolean(syncingItemId) ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : formEngine === 'glb' ? (
+                  <Box className="h-3.5 w-3.5" />
+                ) : (
+                  <Layers className="h-3.5 w-3.5" />
+                )}
+                <span>
+                  {generatingGlbItemId
+                    ? 'Генерация GLB…'
+                    : syncingItemId
+                      ? 'Генерация Gemini…'
+                      : isSaving
+                        ? 'Сохранение…'
+                        : targetSceneObject
+                          ? formEngine === 'glb'
+                            ? 'Сгенерировать GLB и заменить'
+                            : 'Сгенерировать в Gemini и заменить'
+                          : formEngine === 'glb'
+                            ? 'Создать и сгенерировать (GLB)'
+                            : 'Создать и сгенерировать (Gemini)'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleAddOnlySubmit()}
+                disabled={isSaving || isCompressing || anyBusy}
+                className="flex items-center justify-center gap-1.5 border border-white/12 bg-[#1c211f] px-3 py-1.5 text-[11px] font-medium text-[#c8cfc9] transition-colors hover:border-white/25 hover:text-white disabled:cursor-not-allowed disabled:opacity-55"
+              >
+                <Plus className="h-3 w-3" />
+                <span>Только добавить в список</span>
+              </button>
+            </div>
           </form>
 
           {/* RIGHT: All 11 Types Filter + List of Added Items */}
@@ -853,7 +1293,7 @@ export function CatalogManagerModal({
                       : `В категории «${EDITABLE_TYPE_META[filterType].label}» пока нет своих предметов`}
                   </p>
                   <p className="mt-1 max-w-sm text-[11px] leading-relaxed text-[#868b86]">
-                    Загрузите 1–4 фото и укажите размеры или детали в форме слева, затем нажмите «Синхронизировать» — предмет сразу появится в 3D-меню «Заменить».
+                    Загрузите 1–4 фото, укажите размеры и выберите способ генерации (GLB или Gemini) в форме слева — предмет сразу появится в 3D-меню «Заменить».
                   </p>
                 </div>
               ) : (
@@ -871,12 +1311,28 @@ export function CatalogManagerModal({
 
                       <div className="space-y-2">
                         {grp.entries.map((item) => {
-                          const isBusy = syncingItemId === item.id;
+                          const isGeminiBusy = syncingItemId === item.id;
+                          const isGlbBusy = generatingGlbItemId === item.id;
+                          const isYawBusy = rotatingYawItemId === item.id;
+                          const isBusy = isGeminiBusy || isGlbBusy || isYawBusy;
                           const isDeleting = deletingId === item.id;
                           const isRefining = refiningItemId === item.id;
                           const draftNote =
                             refinementDrafts[item.id] ?? item.refinementNotes ?? '';
                           const shapeSummary = formatShapeSummary(item.spec);
+                          const hasGlb = Boolean(item.spec?.modelId);
+                          const activeCardPref = Object.prototype.hasOwnProperty.call(
+                            cardPreferredIdx,
+                            item.id
+                          )
+                            ? cardPreferredIdx[item.id]
+                            : item.preferredPhotoIndex;
+                          const canReplaceTarget = Boolean(
+                            targetSceneObject &&
+                              targetSceneObject.type === item.type &&
+                              item.status === 'synced' &&
+                              onReplaceSceneObject
+                          );
 
                           return (
                             <article
@@ -887,16 +1343,59 @@ export function CatalogManagerModal({
                             >
                               <div className="flex flex-col gap-2.5 p-2.5 sm:flex-row">
                                 {/* Thumbnail + photo count */}
-                                <div className="relative h-24 w-full shrink-0 overflow-hidden border border-white/12 bg-[#131615] sm:h-[78px] sm:w-[114px]">
-                                  <img
-                                    src={item.thumbnailUrl}
-                                    alt={item.title}
-                                    className="h-full w-full object-cover"
-                                  />
+                                <div className="flex shrink-0 flex-col gap-1 sm:w-[114px]">
+                                  <div className="relative h-24 w-full overflow-hidden border border-white/12 bg-[#131615] sm:h-[78px]">
+                                    <img
+                                      src={item.thumbnailUrl}
+                                      alt={item.title}
+                                      className="h-full w-full object-cover"
+                                    />
+                                    {item.photos.length > 1 && (
+                                      <span className="font-mono-nums absolute right-1 bottom-1 bg-black/80 px-1.5 py-0.5 text-[9.5px] font-medium text-[#e4e2db]">
+                                        {item.photos.length} фото
+                                      </span>
+                                    )}
+                                  </div>
                                   {item.photos.length > 1 && (
-                                    <span className="font-mono-nums absolute right-1 bottom-1 bg-black/80 px-1.5 py-0.5 text-[9.5px] font-medium text-[#e4e2db]">
-                                      {item.photos.length} фото
-                                    </span>
+                                    <div className="grid grid-cols-4 gap-0.5">
+                                      {item.photos.map((pUrl, pIdx) => {
+                                        const isFront = activeCardPref === pIdx;
+                                        return (
+                                          <button
+                                            key={pIdx}
+                                            type="button"
+                                            disabled={anyBusy}
+                                            onClick={() =>
+                                              setCardPreferredIdx((prev) => ({
+                                                ...prev,
+                                                [item.id]: isFront ? undefined : pIdx,
+                                              }))
+                                            }
+                                            className={`relative aspect-square overflow-hidden border ${
+                                              isFront
+                                                ? 'border-[#89b597]'
+                                                : 'border-white/10 opacity-75 hover:opacity-100'
+                                            }`}
+                                            title={
+                                              isFront
+                                                ? `Фото ${pIdx + 1} выбрано фронтальным (клик — снять)`
+                                                : `Сделать фото ${pIdx + 1} фронтальным для GLB`
+                                            }
+                                          >
+                                            <img
+                                              src={pUrl}
+                                              alt={`Ракурс ${pIdx + 1}`}
+                                              className="h-full w-full object-cover"
+                                            />
+                                            {isFront && (
+                                              <span className="absolute inset-x-0 bottom-0 bg-[#1a2d21]/90 text-center text-[7px] font-bold text-[#b8e2c5]">
+                                                ФР
+                                              </span>
+                                            )}
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
                                   )}
                                 </div>
 
@@ -908,24 +1407,42 @@ export function CatalogManagerModal({
                                         {item.title}
                                       </h5>
 
-                                      {/* Status Badge */}
-                                      {isBusy ? (
-                                        <span className="flex items-center gap-1 border border-[#7a9181]/50 bg-[#202d24] px-1.5 py-0.5 text-[10px] font-medium text-[#b5d6be]">
+                                      {/* Engine & Status Label */}
+                                      {isGlbBusy ? (
+                                        <span className="flex items-center gap-1 text-[10px] font-semibold text-[#c0e4ca]">
                                           <Loader2 className="h-2.5 w-2.5 animate-spin" />
-                                          Анализ…
+                                          Генерация GLB…
+                                        </span>
+                                      ) : isYawBusy ? (
+                                        <span className="flex items-center gap-1 text-[10px] font-semibold text-[#c0e4ca]">
+                                          <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                                          Поворот GLB…
+                                        </span>
+                                      ) : isGeminiBusy ? (
+                                        <span className="flex items-center gap-1 text-[10px] font-semibold text-[#b8d4ea]">
+                                          <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                                          Генерация Gemini…
                                         </span>
                                       ) : item.status === 'synced' ? (
-                                        <span className="flex items-center gap-1 border border-[#7a9181]/55 bg-[#1e2c22] px-1.5 py-0.5 text-[10px] font-medium text-[#a8cfb3]">
-                                          <Check className="h-2.5 w-2.5" />
-                                          В 3D-сцене
+                                        <span
+                                          className={`flex items-center gap-1 text-[10px] font-semibold ${
+                                            hasGlb ? 'text-[#9fd0ae]' : 'text-[#9ec2de]'
+                                          }`}
+                                        >
+                                          {hasGlb ? (
+                                            <Box className="h-2.5 w-2.5" />
+                                          ) : (
+                                            <Layers className="h-2.5 w-2.5" />
+                                          )}
+                                          {hasGlb ? 'GLB · В 3D' : 'Gemini · В 3D'}
                                         </span>
                                       ) : item.status === 'error' ? (
-                                        <span className="flex items-center gap-1 border border-[#c47c7c]/50 bg-[#2a1a1a] px-1.5 py-0.5 text-[10px] font-medium text-[#f0b4b4]">
+                                        <span className="flex items-center gap-1 text-[10px] font-semibold text-[#f0b4b4]">
                                           <AlertCircle className="h-2.5 w-2.5" />
                                           Ошибка
                                         </span>
                                       ) : (
-                                        <span className="flex items-center gap-1 border border-[#c4a163]/45 bg-[#292318] px-1.5 py-0.5 text-[10px] font-medium text-[#e6c88e]">
+                                        <span className="flex items-center gap-1 text-[10px] font-semibold text-[#e6c88e]">
                                           <Clock className="h-2.5 w-2.5" />
                                           Ожидает
                                         </span>
@@ -944,12 +1461,58 @@ export function CatalogManagerModal({
                                       </p>
                                     )}
 
-                                    {item.status === 'error' && item.errorMessage && (
+                                    {item.errorMessage && (
                                       <p className="mt-1 text-[10.5px] leading-snug text-[#e8a3a3]">
                                         {item.errorMessage}
                                       </p>
                                     )}
                                   </div>
+
+                                  {/* GLB Metrics + Zero-Inference Yaw Controls */}
+                                  {item.spec?.modelId && (
+                                    <div className="flex flex-wrap items-center justify-between gap-2 border border-white/8 bg-[#151817] px-2 py-1">
+                                      <div className="font-mono-nums flex flex-wrap items-center gap-1.5 text-[9.5px] text-[#b4c7ba]">
+                                        {item.spec.dimensionsM && (
+                                          <span>{formatDimensionsCm(item.spec.dimensionsM)}</span>
+                                        )}
+                                        {item.spec.triangleCount !== undefined && (
+                                          <span>
+                                            · {item.spec.triangleCount.toLocaleString('ru-RU')} треуг.
+                                          </span>
+                                        )}
+                                        {item.spec.fileSizeBytes !== undefined && (
+                                          <span>· {formatFileSizeRu(item.spec.fileSizeBytes)}</span>
+                                        )}
+                                        {item.spec.generationTimeSec !== undefined && (
+                                          <span className="text-[#85948a]">
+                                            · {item.spec.generationTimeSec} с
+                                          </span>
+                                        )}
+                                      </div>
+
+                                      <div className="flex flex-wrap items-center gap-1">
+                                        {YAW_OPTIONS.map(([deg, label]) => {
+                                          const activeYaw = (item.spec?.yawFixDeg ?? 0) === deg;
+                                          return (
+                                            <button
+                                              key={deg}
+                                              type="button"
+                                              disabled={anyBusy || isDeleting}
+                                              onClick={() => void handleRotateItemYaw(item, deg)}
+                                              className={`border px-1.5 py-0.5 text-[9.5px] font-medium transition-colors disabled:opacity-45 ${
+                                                activeYaw
+                                                  ? 'border-[#89a692] bg-[#26372c] text-white'
+                                                  : 'border-white/10 bg-[#1e2220] text-[#bac4bd] hover:border-[#7a9181] hover:text-white'
+                                              }`}
+                                              title="Повернуть фасад GLB на сервере без повторной генерации"
+                                            >
+                                              {label}
+                                            </button>
+                                          );
+                                        })}
+                                      </div>
+                                    </div>
+                                  )}
 
                                   {/* Synced 3D Recipe Swatches + Actions */}
                                   <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
@@ -972,7 +1535,7 @@ export function CatalogManagerModal({
                                             style={{ backgroundColor: item.spec.metalHex }}
                                           />
                                         </div>
-                                        {item.spec.dimensionsM && (
+                                        {!item.spec.modelId && item.spec.dimensionsM && (
                                           <span className="font-mono-nums shrink-0 border border-white/10 bg-[#202422] px-1.5 py-0.5 text-[9.5px] text-[#bfd1c4]">
                                             {formatDimensionsCm(item.spec.dimensionsM)}
                                           </span>
@@ -983,69 +1546,99 @@ export function CatalogManagerModal({
                                       </div>
                                     ) : (
                                       <span className="text-[10px] text-[#7c807c]">
-                                        Будет проанализирован при синхронизации
+                                        Выберите «GLB» или «Gemini» для создания 3D-модели
                                       </span>
                                     )}
 
-                                    <div className="flex shrink-0 items-center gap-1">
-                                      {item.status === 'synced' ? (
-                                        <>
-                                          <button
-                                            type="button"
-                                            onClick={() => onPlaceInScene(item)}
-                                            disabled={syncingAll || Boolean(syncingItemId) || isDeleting}
-                                            className="flex items-center gap-1 border border-[#73917c] bg-[#223228] px-2 py-1 text-[10px] font-medium text-[#e4f1e8] transition-colors hover:border-[#95b89f] hover:bg-[#2c4234] hover:text-white disabled:opacity-45"
-                                            title="Добавить этот предмет в 3D-интерьер перед камерой"
-                                          >
-                                            <Plus className="h-2.5 w-2.5" />
-                                            <span>В интерьер</span>
-                                          </button>
-                                          <button
-                                            type="button"
-                                            onClick={() => openRefinementEditor(item)}
-                                            disabled={syncingAll || Boolean(syncingItemId) || isDeleting}
-                                            className={`flex items-center gap-1 border px-2 py-1 text-[10px] font-medium transition-colors disabled:opacity-45 ${
-                                              isRefining
-                                                ? 'border-[#89a692] bg-[#2a3b30] text-white'
-                                                : 'border-white/12 bg-[#212623] text-[#cfd9d2] hover:border-[#7a9181] hover:text-white'
-                                            }`}
-                                            title="Написать, что поправить, и перегенерировать 3D-модель"
-                                          >
-                                            <RefreshCw className="h-2.5 w-2.5" />
-                                            <span>Обновить</span>
-                                          </button>
-                                        </>
-                                      ) : (
-                                        <>
-                                          <button
-                                            type="button"
-                                            onClick={() => openRefinementEditor(item)}
-                                            disabled={syncingAll || Boolean(syncingItemId) || isDeleting}
-                                            className={`flex h-6 items-center gap-1 border px-1.5 text-[10px] font-medium transition-colors disabled:opacity-45 ${
-                                              isRefining
-                                                ? 'border-[#89a692] bg-[#2a3b30] text-white'
-                                                : 'border-white/10 bg-[#1e2220] text-[#aebcb2] hover:border-[#7a9181] hover:text-white'
-                                            }`}
-                                            title="Добавить комментарий или правку перед генерацией"
-                                          >
-                                            <MessageSquareText className="h-2.5 w-2.5" />
-                                          </button>
-                                          <button
-                                            type="button"
-                                            onClick={() => void handleResyncSingle(item)}
-                                            disabled={syncingAll || Boolean(syncingItemId) || isDeleting}
-                                            className="flex items-center gap-1 border border-white/12 bg-[#212623] px-2 py-1 text-[10px] font-medium text-[#cfd9d2] transition-colors hover:border-[#7a9181] hover:text-white disabled:opacity-45"
-                                            title="Синхронизировать этот предмет"
-                                          >
-                                            <RefreshCw className="h-2.5 w-2.5" />
-                                            <span>В 3D</span>
-                                          </button>
-                                        </>
+                                    <div className="flex shrink-0 flex-wrap items-center gap-1">
+                                      {canReplaceTarget && targetSceneObject && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            onReplaceSceneObject?.(targetSceneObject.id, item)
+                                          }
+                                          disabled={anyBusy || isDeleting}
+                                          className="flex items-center gap-1 whitespace-nowrap border border-[#96bfa3] bg-[#2a4233] px-2 py-1 text-[10px] font-semibold text-white transition-colors hover:bg-[#355541] disabled:opacity-45"
+                                          title={`Заменить выбранный предмет «${targetSceneObject.label}»`}
+                                        >
+                                          <Check className="h-2.5 w-2.5" />
+                                          <span>Заменить</span>
+                                        </button>
+                                      )}
+                                      {item.status === 'synced' && (
+                                        <button
+                                          type="button"
+                                          onClick={() => onPlaceInScene(item)}
+                                          disabled={anyBusy || isDeleting}
+                                          className="flex items-center gap-1 whitespace-nowrap border border-[#73917c] bg-[#223228] px-2 py-1 text-[10px] font-medium text-[#e4f1e8] transition-colors hover:border-[#95b89f] hover:bg-[#2c4234] hover:text-white disabled:opacity-45"
+                                          title="Добавить этот предмет в 3D-интерьер перед камерой"
+                                        >
+                                          <Plus className="h-2.5 w-2.5" />
+                                          <span>В интерьер</span>
+                                        </button>
                                       )}
                                       <button
                                         type="button"
+                                        onClick={() => void handleGenerateGlbExisting(item)}
+                                        disabled={anyBusy || isDeleting || retryCountdownSec > 0}
+                                        className={`flex items-center gap-1 whitespace-nowrap border px-2 py-1 text-[10px] font-semibold transition-colors disabled:opacity-45 ${
+                                          hasGlb
+                                            ? 'border-[#89a692] bg-[#24362a] text-[#e9f7ee] hover:bg-[#2f4737] hover:text-white'
+                                            : 'border-white/14 bg-[#1d2320] text-[#c7d6cc] hover:border-[#89a692] hover:bg-[#243429] hover:text-white'
+                                        }`}
+                                        title={
+                                          hasGlb
+                                            ? 'Перегенерировать GLB-модель на локальном 3D-сервере (старая модель останется в сцене до загрузки новой)'
+                                            : 'Сгенерировать GLB-модель через локальный 3D-сервер'
+                                        }
+                                      >
+                                        {isGlbBusy ? (
+                                          <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                                        ) : (
+                                          <Box className="h-2.5 w-2.5" />
+                                        )}
+                                        <span>{isGlbBusy ? 'GLB…' : 'GLB'}</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => void handleResyncSingle(item)}
+                                        disabled={anyBusy || isDeleting}
+                                        className={`flex items-center gap-1 whitespace-nowrap border px-2 py-1 text-[10px] font-semibold transition-colors disabled:opacity-45 ${
+                                          item.status === 'synced' && !hasGlb
+                                            ? 'border-[#7c94a8] bg-[#1f2d38] text-[#ebf4fc] hover:bg-[#2a3c4b] hover:text-white'
+                                            : 'border-white/14 bg-[#1d2124] text-[#c3d0db] hover:border-[#7c94a8] hover:bg-[#1f2c36] hover:text-white'
+                                        }`}
+                                        title={
+                                          item.status === 'synced' && !hasGlb
+                                            ? 'Перегенерировать процедурную 3D-модель через Gemini'
+                                            : 'Сгенерировать процедурную 3D-модель через Gemini'
+                                        }
+                                      >
+                                        {isGeminiBusy ? (
+                                          <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                                        ) : (
+                                          <Layers className="h-2.5 w-2.5" />
+                                        )}
+                                        <span>{isGeminiBusy ? 'Gemini…' : 'Gemini'}</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => openRefinementEditor(item)}
+                                        disabled={anyBusy || isDeleting}
+                                        className={`flex items-center gap-1 whitespace-nowrap border px-1.5 py-1 text-[10px] font-medium transition-colors disabled:opacity-45 ${
+                                          isRefining
+                                            ? 'border-[#7c94a8] bg-[#22303b] text-white'
+                                            : 'border-white/10 bg-[#1e2220] text-[#aebcb2] hover:border-white/25 hover:text-white'
+                                        }`}
+                                        title="Написать текстовые правки для перегенерации в Gemini"
+                                      >
+                                        <MessageSquareText className="h-2.5 w-2.5" />
+                                        <span>Правка</span>
+                                      </button>
+                                      <button
+                                        type="button"
                                         onClick={() => void handleDelete(item)}
-                                        disabled={syncingAll || Boolean(syncingItemId) || isDeleting}
+                                        disabled={anyBusy || isDeleting}
                                         className="flex h-6 w-6 items-center justify-center border border-white/10 bg-[#251b1b] text-[#df9e9e] transition-colors hover:border-[#c47c7c]/60 hover:bg-[#3a2020] hover:text-white disabled:opacity-45"
                                         title="Удалить предмет из каталога"
                                         aria-label={`Удалить ${item.title}`}
@@ -1069,7 +1662,7 @@ export function CatalogManagerModal({
                                       htmlFor={`refine-note-${item.id}`}
                                       className="text-[10.5px] font-medium text-[#d5e0d8]"
                                     >
-                                      Что не так и как нужно сделать?
+                                      Текстовые правки для Gemini (что изменить в модели)
                                     </label>
                                     {shapeSummary && (
                                       <span className="text-[9.5px] text-[#829187]">
@@ -1096,16 +1689,16 @@ export function CatalogManagerModal({
                                         void handleResyncSingle(item, draftNote);
                                       }
                                     }}
-                                    placeholder="Например: сделай стекло только в верхней половине, корпус более светлый матовый шалфей, чёрные ножки 14 см, 2 дверцы без рифления…"
-                                    className="w-full resize-y border border-white/15 bg-[#1b201e] px-2.5 py-2 text-[11.5px] leading-relaxed text-[#f0efec] placeholder-[#727874] outline-none focus:border-[#7a9181]"
+                                    placeholder="Например: добавь круглое чёрное окно барабана и панель управления; или сделай стекло только в верхней половине, корпус светлый шалфей…"
+                                    className="w-full resize-y border border-white/15 bg-[#1b201e] px-2.5 py-2 text-[11.5px] leading-relaxed text-[#f0efec] placeholder-[#727874] outline-none focus:border-[#7c94a8]"
                                   />
 
                                   <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
                                     <span className="text-[9.5px] text-[#7c847f]">
-                                      Можно оставить пустым для обычной перегенерации · Ctrl+Enter
+                                      Текстовые правки применяются в Gemini · Ctrl+Enter
                                     </span>
 
-                                    <div className="flex items-center gap-1.5">
+                                    <div className="flex flex-wrap items-center gap-1.5">
                                       {draftNote.trim().length > 0 && (
                                         <button
                                           type="button"
@@ -1115,7 +1708,7 @@ export function CatalogManagerModal({
                                               [item.id]: '',
                                             }))
                                           }
-                                          disabled={isBusy}
+                                          disabled={anyBusy}
                                           className="px-1.5 py-1 text-[10px] text-[#8d9690] hover:text-white disabled:opacity-45"
                                         >
                                           Очистить
@@ -1124,24 +1717,39 @@ export function CatalogManagerModal({
                                       <button
                                         type="button"
                                         onClick={() => setRefiningItemId(null)}
-                                        disabled={isBusy}
+                                        disabled={anyBusy}
                                         className="border border-white/12 bg-[#1c201e] px-2.5 py-1 text-[10.5px] font-medium text-[#b5b4ad] transition-colors hover:border-white/25 hover:text-white disabled:opacity-45"
                                       >
                                         Отмена
                                       </button>
                                       <button
                                         type="button"
-                                        onClick={() => void handleResyncSingle(item, draftNote)}
-                                        disabled={syncingAll || Boolean(syncingItemId) || isDeleting}
-                                        className="flex items-center gap-1.5 border border-[#89a692] bg-[#2a3b30] px-2.5 py-1 text-[10.5px] font-semibold text-[#f0f7f2] transition-colors hover:bg-[#354c3d] disabled:opacity-45"
+                                        onClick={() => void handleGenerateGlbExisting(item)}
+                                        disabled={anyBusy || isDeleting || retryCountdownSec > 0}
+                                        className="flex items-center gap-1.5 whitespace-nowrap border border-[#89a692]/70 bg-[#223127] px-2.5 py-1 text-[10.5px] font-semibold text-[#e6f4ea] transition-colors hover:bg-[#2d4134] disabled:opacity-45"
                                       >
-                                        {isBusy ? (
+                                        {isGlbBusy ? (
                                           <Loader2 className="h-3 w-3 animate-spin" />
                                         ) : (
-                                          <RefreshCw className="h-3 w-3" />
+                                          <Box className="h-3 w-3" />
+                                        )}
+                                        <span>{isGlbBusy ? 'GLB…' : 'Сгенерировать GLB'}</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => void handleResyncSingle(item, draftNote)}
+                                        disabled={anyBusy || isDeleting}
+                                        className="flex items-center gap-1.5 whitespace-nowrap border border-[#7c94a8] bg-[#20303b] px-2.5 py-1 text-[10.5px] font-semibold text-[#eef5fa] transition-colors hover:bg-[#2a3f4d] disabled:opacity-45"
+                                      >
+                                        {isGeminiBusy ? (
+                                          <Loader2 className="h-3 w-3 animate-spin" />
+                                        ) : (
+                                          <Layers className="h-3 w-3" />
                                         )}
                                         <span>
-                                          {isBusy ? 'Генерация…' : 'Перегенерировать в 3D'}
+                                          {isGeminiBusy
+                                            ? 'Генерация Gemini…'
+                                            : 'Перегенерировать (Gemini)'}
                                         </span>
                                       </button>
                                     </div>
