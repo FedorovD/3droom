@@ -95,6 +95,60 @@
         }
       },
       "required": ["id", "type", "title", "specsText", "photos", "thumbnailUrl", "status", "createdAt", "updatedAt"]
+    },
+    "CustomApartment": {
+      "title": "CustomApartment",
+      "description": "User-created custom apartment floorplan (rooms, openings, ceiling height, optional blueprint image underlay, and saved finishes/furniture edits). Contains zero PII.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^apt_[a-zA-Z0-9]{6,24}$",
+          "minLength": 10,
+          "maxLength": 28,
+          "description": "Unique apartment project identifier."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Display name of the apartment project."
+        },
+        "ceilingHeightM": {
+          "type": "number",
+          "description": "Finished ceiling height in meters (2.2..4.5)."
+        },
+        "rooms": {
+          "type": "array",
+          "description": "1 to 14 rectangular room definitions (id, name, kind, x, z, width, depth, optional floorKind)."
+        },
+        "openings": {
+          "type": "array",
+          "description": "0 to 40 wall openings (door, arch, window, balcony_door, entry_door)."
+        },
+        "planImageUrl": {
+          "type": "string",
+          "maxLength": 320000,
+          "description": "Optional compressed JPEG/PNG/WebP data URL of the uploaded floorplan image."
+        },
+        "underlay": {
+          "type": "object",
+          "description": "Optional 2D editor blueprint underlay alignment (opacity, scale, offsetX, offsetZ, visible)."
+        },
+        "designState": {
+          "type": "object",
+          "description": "Optional saved finishes, lighting mode, and placed 3D furniture edits for this apartment."
+        },
+        "createdAt": {
+          "type": "number",
+          "description": "Creation epoch milliseconds."
+        },
+        "updatedAt": {
+          "type": "number",
+          "description": "Last update epoch milliseconds."
+        }
+      },
+      "required": ["id", "name", "ceilingHeightM", "rooms", "openings", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -105,6 +159,10 @@
     "/customCatalogItems/{itemId}": {
       "schema": { "$ref": "#/entities/CustomCatalogItem" },
       "description": "Shared interior furniture catalog items synced with Gemini Vision for instant 3D replacement."
+    },
+    "/customApartments/{apartmentId}": {
+      "schema": { "$ref": "#/entities/CustomApartment" },
+      "description": "User-created custom apartment floorplan projects persisted alongside the Demo apartment."
     }
   }
 }

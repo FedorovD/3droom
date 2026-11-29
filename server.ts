@@ -1445,6 +1445,318 @@ async function startServer(): Promise<void> {
     }
   });
 
+  // --- Floor Plan Image Recognition (Gemini Vision) ---
+  const ALLOWED_PLAN_ROOM_KINDS = new Set([
+    'living',
+    'bedroom',
+    'kitchen',
+    'bathroom',
+    'hallway',
+    'balcony',
+    'office',
+    'closet',
+  ]);
+  const ALLOWED_PLAN_WALLS = new Set(['north', 'south', 'east', 'west']);
+  const ALLOWED_PLAN_OPENING_KINDS = new Set([
+    'door',
+    'arch',
+    'window',
+    'balcony_door',
+    'entry_door',
+  ]);
+
+  app.post('/api/apartments/analyze-plan', async (req: Request, res: Response) => {
+    const apiKey = process.env.GEMINI_API_KEY?.trim();
+    if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+      res.status(503).json({
+        error:
+          'Серверный ключ GEMINI_API_KEY не настроен. Добавьте ключ в Settings → Secrets.',
+      });
+      return;
+    }
+
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const image = typeof body.image === 'string' ? body.image : '';
+    const notes = typeof body.notes === 'string' ? body.notes.trim() : '';
+
+    if (!image || image.length > 6_000_000) {
+      res.status(400).json({ error: 'Загрузите изображение планировки размером до 4 МБ.' });
+      return;
+    }
+    if (notes.length > 600) {
+      res.status(400).json({ error: 'Комментарий к плану слишком длинный (макс. 600 символов).' });
+      return;
+    }
+
+    const imgMatch = DATA_URL_IMAGE_REGEX.exec(image);
+    if (!imgMatch) {
+      res.status(400).json({ error: 'Поддерживаются только изображения JPEG, PNG или WebP.' });
+      return;
+    }
+    const fmt = imgMatch[1] === 'jpg' ? 'jpeg' : imgMatch[1];
+    const imagePart = {
+      inlineData: {
+        mimeType: `image/${fmt}`,
+        data: imgMatch[2],
+      },
+    };
+
+    const planPrompt = [
+      'Ты архитектор-проектировщик. Твоя задача — перевести изображение 2D-плана квартиры в точную прямоугольную 3D-планировку в метрах.',
+      'Внимательно изучи изображение плана: прочитай все подписи комнат, площади (м²) и линейные размеры (в мм, см или м), расположение окон, межкомнатных дверей, арок/проёмов, входной двери и балкона/лоджии.',
+      notes ? `Комментарий пользователя: ${notes}` : 'Комментарий пользователя: (не указан).',
+      '',
+      'СИСТЕМА КООРДИНАТ (вид сверху на план):',
+      '- Ось X (width): слева направо (Запад -> Восток), в метрах, начиная от 0.',
+      '- Ось Z (depth): сверху вниз на картинке (Север -> Юг), в метрах, начиная от 0.',
+      '- Для каждой комнаты: (x, z) — её левый-верхний (северо-западный) угол, width — размер по горизонтали, depth — размер по вертикали.',
+      '',
+      'КРИТИЧЕСКИ ВАЖНЫЕ ПРАВИЛА ГЕОМЕТРИИ:',
+      '1. Смежные комнаты ДОЛЖНЫ ПЛОТНО ПРИМЫКАТЬ друг к другу без зазоров и без наложений (если комната B справа от A, то B.x == A.x + A.width; если C снизу от A, то C.z == A.z + A.depth).',
+      '2. Если на плане указаны площади комнат (например 16.5 м², 10.2 м²) или линейные размеры (например 3200 мм, 4.1 м) — ОБЯЗАТЕЛЬНО соблюдай их, чтобы width * depth соответствовало площади!',
+      '3. Если на плане нет цифр, оцени реалистичные пропорции жилой квартиры (ширина санузла ~1.7–2.2 м, прихожей ~1.5–2.2 м, спальни ~3.0–3.8 м, гостиной ~3.4–4.8 м, кухни ~2.6–3.6 м, балкона ~1.1–1.5 м).',
+      '4. Выдели до 12 основных помещений. Тип kind: living, bedroom, kitchen, bathroom, hallway, balcony, office, closet. Названия на русском (Гостиная, Спальня, Кухня, Санузел, Прихожая, Балкон и т.д.).',
+      '5. Для КАЖДОГО окна, межкомнатной двери, открытого проёма, балконной двери и входной двери добавь запись в openings:',
+      '   - roomIndex: индекс комнаты в массиве rooms (начиная с 0).',
+      '   - wall: "north" (верхняя стена комнаты), "south" (нижняя), "west" (левая), "east" (правая).',
+      '   - kind: "window" (окно на наружной стене), "door" (межкомнатная дверь), "arch" (широкий открытый проём между комнатами, например прихожая-гостиная или кухня-гостиная), "balcony_door" (выход на балкон/лоджию), "entry_door" (входная дверь с лестничной площадки).',
+      '   - offsetM: расстояние в метрах от начала стены (от левого края для north/south, от верхнего края для west/east) до ЦЕНТРА проёма.',
+      '   - widthM: ширина проёма в метрах (окно 1.2–2.2, дверь 0.75–0.9, входная 0.9–1.0, арка 1.1–2.4, балконный блок 1.0–1.5).',
+      '   - ВАЖНО: каждая внутренняя комната должна иметь хотя бы одну дверь или проём (door/arch) к смежной комнате, чтобы по квартире можно было ходить! Не дублируй одну и ту же внутреннюю дверь на обеих смежных комнатах — достаточно указать её у одной из двух комнат.',
+      '6. suggestedName: короткое нейтральное название плана на русском (например «План 52 м²» или «Студия 38 м²»).',
+      '7. ceilingHeightM: высота потолков в метрах (обычно 2.7–2.8, если не указано иначе).',
+      '8. summary: 1 короткое предложение на русском, что распознано на плане (число комнат и ориентировочная площадь).',
+    ].join('\n');
+
+    const ai = new GoogleGenAI({
+      apiKey,
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+
+    let lastErr: unknown = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const response = await ai.models.generateContent({
+          model: GEMINI_CATALOG_MODEL,
+          contents: [imagePart, planPrompt],
+          config: {
+            responseMimeType: 'application/json',
+            thinkingConfig: {
+              thinkingLevel: ThinkingLevel.MEDIUM,
+            },
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                suggestedName: { type: Type.STRING },
+                ceilingHeightM: { type: Type.NUMBER },
+                summary: { type: Type.STRING },
+                rooms: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      name: { type: Type.STRING },
+                      kind: {
+                        type: Type.STRING,
+                        enum: Array.from(ALLOWED_PLAN_ROOM_KINDS),
+                      },
+                      x: { type: Type.NUMBER },
+                      z: { type: Type.NUMBER },
+                      width: { type: Type.NUMBER },
+                      depth: { type: Type.NUMBER },
+                    },
+                    required: ['name', 'kind', 'x', 'z', 'width', 'depth'],
+                  },
+                },
+                openings: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      roomIndex: { type: Type.INTEGER },
+                      wall: {
+                        type: Type.STRING,
+                        enum: Array.from(ALLOWED_PLAN_WALLS),
+                      },
+                      kind: {
+                        type: Type.STRING,
+                        enum: Array.from(ALLOWED_PLAN_OPENING_KINDS),
+                      },
+                      offsetM: { type: Type.NUMBER },
+                      widthM: { type: Type.NUMBER },
+                    },
+                    required: ['roomIndex', 'wall', 'kind', 'offsetM', 'widthM'],
+                  },
+                },
+              },
+              required: ['suggestedName', 'ceilingHeightM', 'summary', 'rooms', 'openings'],
+            },
+          },
+        });
+
+        const rawText = response.text?.trim();
+        if (!rawText) {
+          throw new Error('Empty response from Gemini API');
+        }
+        const parsed = JSON.parse(rawText) as Record<string, unknown>;
+        const rawRooms = Array.isArray(parsed.rooms) ? parsed.rooms.slice(0, 14) : [];
+
+        const clampNum = (v: unknown, min: number, max: number, fb: number) =>
+          typeof v === 'number' && Number.isFinite(v) ? Math.max(min, Math.min(max, v)) : fb;
+        const r2 = (v: number) => Math.round(v * 100) / 100;
+
+        interface SanitizedRoom {
+          id: string;
+          name: string;
+          kind: string;
+          x: number;
+          z: number;
+          width: number;
+          depth: number;
+        }
+
+        const rooms: SanitizedRoom[] = [];
+        rawRooms.forEach((entry, i) => {
+          if (!entry || typeof entry !== 'object') return;
+          const r = entry as Record<string, unknown>;
+          const kind =
+            typeof r.kind === 'string' && ALLOWED_PLAN_ROOM_KINDS.has(r.kind) ? r.kind : 'living';
+          const name =
+            typeof r.name === 'string' && r.name.trim()
+              ? r.name.trim().slice(0, 40)
+              : `Комната ${i + 1}`;
+          rooms.push({
+            id: `r_${rooms.length + 1}`,
+            name,
+            kind,
+            x: r2(clampNum(r.x, -5, 30, 0)),
+            z: r2(clampNum(r.z, -5, 30, 0)),
+            width: r2(clampNum(r.width, 0.8, 16, 3.2)),
+            depth: r2(clampNum(r.depth, 0.8, 16, 3.2)),
+          });
+        });
+
+        if (rooms.length === 0) {
+          throw new Error('No rooms parsed from floorplan');
+        }
+
+        // Shift minX / minZ to 0 so all coordinates are positive
+        const minX = Math.min(...rooms.map((r) => r.x));
+        const minZ = Math.min(...rooms.map((r) => r.z));
+        for (const r of rooms) {
+          r.x = r2(Math.max(0, r.x - minX));
+          r.z = r2(Math.max(0, r.z - minZ));
+        }
+
+        // Gently snap nearly-touching room edges (within 16 cm) so shared walls become watertight
+        const SNAP_TOL = 0.16;
+        for (let i = 0; i < rooms.length; i++) {
+          for (let j = i + 1; j < rooms.length; j++) {
+            const a = rooms[i];
+            const b = rooms[j];
+            const aX2 = a.x + a.width;
+            const bX2 = b.x + b.width;
+            if (Math.abs(aX2 - b.x) > 0.005 && Math.abs(aX2 - b.x) <= SNAP_TOL) {
+              const mid = r2((aX2 + b.x) / 2);
+              a.width = r2(Math.max(0.8, mid - a.x));
+              b.width = r2(Math.max(0.8, bX2 - mid));
+              b.x = mid;
+            } else if (Math.abs(bX2 - a.x) > 0.005 && Math.abs(bX2 - a.x) <= SNAP_TOL) {
+              const mid = r2((bX2 + a.x) / 2);
+              b.width = r2(Math.max(0.8, mid - b.x));
+              a.width = r2(Math.max(0.8, aX2 - mid));
+              a.x = mid;
+            }
+            const aZ2 = a.z + a.depth;
+            const bZ2 = b.z + b.depth;
+            if (Math.abs(aZ2 - b.z) > 0.005 && Math.abs(aZ2 - b.z) <= SNAP_TOL) {
+              const mid = r2((aZ2 + b.z) / 2);
+              a.depth = r2(Math.max(0.8, mid - a.z));
+              b.depth = r2(Math.max(0.8, bZ2 - mid));
+              b.z = mid;
+            } else if (Math.abs(bZ2 - a.z) > 0.005 && Math.abs(bZ2 - a.z) <= SNAP_TOL) {
+              const mid = r2((bZ2 + a.z) / 2);
+              b.depth = r2(Math.max(0.8, mid - b.z));
+              a.depth = r2(Math.max(0.8, aZ2 - mid));
+              a.z = mid;
+            }
+          }
+        }
+
+        const rawOpenings = Array.isArray(parsed.openings) ? parsed.openings.slice(0, 40) : [];
+        const openings: Array<{
+          id: string;
+          roomId: string;
+          wall: string;
+          kind: string;
+          offsetM: number;
+          widthM: number;
+        }> = [];
+
+        rawOpenings.forEach((entry) => {
+          if (!entry || typeof entry !== 'object') return;
+          const o = entry as Record<string, unknown>;
+          const rIdx = typeof o.roomIndex === 'number' ? Math.round(o.roomIndex) : -1;
+          if (rIdx < 0 || rIdx >= rooms.length) return;
+          const room = rooms[rIdx];
+          const wall = typeof o.wall === 'string' && ALLOWED_PLAN_WALLS.has(o.wall) ? o.wall : '';
+          const kind =
+            typeof o.kind === 'string' && ALLOWED_PLAN_OPENING_KINDS.has(o.kind) ? o.kind : '';
+          if (!wall || !kind) return;
+
+          const wallLen = wall === 'north' || wall === 'south' ? room.width : room.depth;
+          if (wallLen < 0.7) return;
+          const maxW = Math.max(0.55, wallLen - 0.24);
+          const widthM = r2(clampNum(o.widthM, 0.55, Math.min(4.2, maxW), 0.9));
+          const minOff = widthM / 2 + 0.1;
+          const maxOff = Math.max(minOff, wallLen - widthM / 2 - 0.1);
+          const offsetM = r2(clampNum(o.offsetM, minOff, maxOff, wallLen / 2));
+
+          openings.push({
+            id: `op_${openings.length + 1}`,
+            roomId: room.id,
+            wall,
+            kind,
+            offsetM,
+            widthM,
+          });
+        });
+
+        const totalArea = rooms.reduce((sum, r) => sum + r.width * r.depth, 0);
+        const suggestedName =
+          typeof parsed.suggestedName === 'string' && parsed.suggestedName.trim()
+            ? parsed.suggestedName.trim().slice(0, 64)
+            : `План ${totalArea.toFixed(1)} м²`;
+        const ceilingHeightM = r2(clampNum(parsed.ceilingHeightM, 2.2, 4.2, 2.75));
+        const summary =
+          typeof parsed.summary === 'string' && parsed.summary.trim()
+            ? parsed.summary.trim().slice(0, 220)
+            : `Распознано ${rooms.length} помещений, ~${totalArea.toFixed(1)} м².`;
+
+        res.status(200).json({
+          suggestedName,
+          ceilingHeightM,
+          summary,
+          rooms,
+          openings,
+          model: GEMINI_CATALOG_MODEL,
+        });
+        return;
+      } catch (err) {
+        lastErr = err;
+        const classified = classifyGeminiError(err);
+        if (!classified.retryable || attempt === 1) {
+          res.status(classified.status).json({ error: classified.message });
+          return;
+        }
+        await new Promise((r) => setTimeout(r, 700));
+      }
+    }
+
+    const fallbackClassified = classifyGeminiError(lastErr);
+    res.status(fallbackClassified.status).json({ error: fallbackClassified.message });
+  });
+
   // Never let unknown /api/* requests fall through to SPA index.html with HTTP 200
   app.all('/api/*', (_req: Request, res: Response) => {
     res.status(404).json({ error: 'API маршрут не найден.' });

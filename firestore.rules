@@ -440,5 +440,152 @@ service cloud.firestore {
         && incoming().id == itemId;
       allow delete: if isValidCatalogItemId(itemId);
     }
+
+    // Custom user apartments created from floorplan images or templates
+    function isValidApartmentId(id) {
+      return id is string && id.size() >= 10 && id.size() <= 28 && id.matches('^apt_[a-zA-Z0-9]{6,24}$');
+    }
+
+    function isApartmentOffsetVec3(v) {
+      return v is list
+        && v.size() == 3
+        && isFiniteBounds(v[0], -25, 25)
+        && isFiniteBounds(v[1], -5, 5)
+        && isFiniteBounds(v[2], -25, 25);
+    }
+
+    function isValidApartmentObjectEditEntry(entry) {
+      return entry is map
+        && entry.keys().hasAll(['id'])
+        && entry.keys().hasOnly(['id', 'offset', 'rotY', 'deleted', 'variant'])
+        && isShortToken(entry.id, 64)
+        && (!('offset' in entry) || isApartmentOffsetVec3(entry.offset))
+        && (!('rotY' in entry) || isFiniteBounds(entry.rotY, -360, 360))
+        && (!('deleted' in entry) || entry.deleted is bool)
+        && (!('variant' in entry) || isShortToken(entry.variant, 48));
+    }
+
+    function isValidPlanRoom(r) {
+      return r is map
+        && r.keys().hasAll(['id', 'name', 'kind', 'x', 'z', 'width', 'depth'])
+        && r.keys().hasOnly(['id', 'name', 'kind', 'x', 'z', 'width', 'depth', 'floorKind'])
+        && isShortToken(r.id, 32)
+        && r.name is string && r.name.size() >= 1 && r.name.size() <= 40
+        && r.kind in ['living', 'bedroom', 'kitchen', 'bathroom', 'hallway', 'balcony', 'office', 'closet']
+        && isFiniteBounds(r.x, 0, 30)
+        && isFiniteBounds(r.z, 0, 30)
+        && isFiniteBounds(r.width, 0.7, 20)
+        && isFiniteBounds(r.depth, 0.7, 20)
+        && (!('floorKind' in r) || r.floorKind in ['wood', 'tile', 'balcony']);
+    }
+
+    function isValidPlanOpening(o) {
+      return o is map
+        && o.keys().hasAll(['id', 'roomId', 'wall', 'kind', 'offsetM', 'widthM'])
+        && o.keys().hasOnly(['id', 'roomId', 'wall', 'kind', 'offsetM', 'widthM', 'heightM', 'sillM'])
+        && isShortToken(o.id, 32)
+        && isShortToken(o.roomId, 32)
+        && o.wall in ['north', 'south', 'east', 'west']
+        && o.kind in ['door', 'arch', 'window', 'balcony_door', 'entry_door']
+        && isFiniteBounds(o.offsetM, 0.1, 20)
+        && isFiniteBounds(o.widthM, 0.45, 5.0)
+        && (!('heightM' in o) || isFiniteBounds(o.heightM, 0.5, 3.5))
+        && (!('sillM' in o) || isFiniteBounds(o.sillM, 0, 2.2));
+    }
+
+    function isValidUnderlay(u) {
+      return u is map
+        && u.keys().hasAll(['opacity', 'scale', 'offsetX', 'offsetZ', 'visible'])
+        && u.keys().hasOnly(['opacity', 'scale', 'offsetX', 'offsetZ', 'visible'])
+        && isFiniteBounds(u.opacity, 0.05, 1)
+        && isFiniteBounds(u.scale, 0.2, 4)
+        && isFiniteBounds(u.offsetX, -20, 20)
+        && isFiniteBounds(u.offsetZ, -20, 20)
+        && u.visible is bool;
+    }
+
+    function isValidApartmentDesignState(ds) {
+      return ds is map
+        && ds.keys().hasAll([
+          'floorFinish',
+          'wallFinish',
+          'bedroomWallFinish',
+          'ceilingStyle',
+          'lightingMode',
+          'objectEdits'
+        ])
+        && ds.keys().hasOnly([
+          'floorFinish',
+          'wallFinish',
+          'bedroomWallFinish',
+          'ceilingStyle',
+          'lightingMode',
+          'objectEdits'
+        ])
+        && isShortToken(ds.floorFinish, 32)
+        && isShortToken(ds.wallFinish, 32)
+        && isShortToken(ds.bedroomWallFinish, 32)
+        && isShortToken(ds.ceilingStyle, 32)
+        && ds.lightingMode in ['daylight', 'warm3000', 'cozy2700']
+        && ds.objectEdits is list
+        && ds.objectEdits.size() <= 80
+        && (ds.objectEdits.size() == 0 || isValidApartmentObjectEditEntry(ds.objectEdits[0]));
+    }
+
+    function isValidPlanImageUrl(s) {
+      return s is string
+        && s.size() >= 30
+        && s.size() <= 320000
+        && s.matches('^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$');
+    }
+
+    function isValidCustomApartment(data) {
+      return data is map
+        && data.keys().hasAll([
+          'id',
+          'name',
+          'ceilingHeightM',
+          'rooms',
+          'openings',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'name',
+          'ceilingHeightM',
+          'rooms',
+          'openings',
+          'planImageUrl',
+          'underlay',
+          'designState',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidApartmentId(data.id)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && isFiniteBounds(data.ceilingHeightM, 2.2, 4.5)
+        && data.rooms is list && data.rooms.size() >= 1 && data.rooms.size() <= 14
+        && isValidPlanRoom(data.rooms[0])
+        && data.openings is list && data.openings.size() <= 40
+        && (data.openings.size() == 0 || isValidPlanOpening(data.openings[0]))
+        && (!('planImageUrl' in data) || isValidPlanImageUrl(data.planImageUrl))
+        && (!('underlay' in data) || isValidUnderlay(data.underlay))
+        && (!('designState' in data) || isValidApartmentDesignState(data.designState))
+        && isFiniteBounds(data.createdAt, 1700000000000, 4102444800000)
+        && isFiniteBounds(data.updatedAt, 1700000000000, 4102444800000);
+    }
+
+    match /customApartments/{apartmentId} {
+      allow get: if isValidApartmentId(apartmentId);
+      allow list: if request.query.limit != null && request.query.limit <= 40;
+      allow create: if isValidApartmentId(apartmentId)
+        && isValidCustomApartment(incoming())
+        && incoming().id == apartmentId;
+      allow update: if isValidApartmentId(apartmentId)
+        && isValidCustomApartment(incoming())
+        && incoming().id == apartmentId;
+      allow delete: if isValidApartmentId(apartmentId);
+    }
   }
 }

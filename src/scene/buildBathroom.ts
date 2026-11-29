@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { DEMO_NAVIGATION_ADAPTER, SceneNavigationAdapter } from './apartmentPlan';
 import { buildApartmentShell } from './buildApartmentShell';
 import { DesignConfig } from './designCatalog';
 import {
@@ -37,6 +38,7 @@ import { createMaterialLibrary, MaterialLibrary } from './textures';
 export interface BathroomSceneController {
   scene: THREE.Scene;
   materials: MaterialLibrary;
+  navigation: SceneNavigationAdapter;
   setPointLightsEnabled: (enabled: boolean) => void;
   setLightingMode: (mode: LightingMode) => void;
   setFloorFinish: (finishId: FloorFinishId) => void;
@@ -47,7 +49,7 @@ export interface BathroomSceneController {
   updateCutaway: (
     viewMode: ViewMode,
     cameraPos: THREE.Vector3,
-    activePreset: CameraPresetId
+    activePreset: string
   ) => boolean;
   updateBalconyDoor: (
     walkMode: boolean,
@@ -895,6 +897,7 @@ export function buildBathroomScene(
   return {
     scene,
     materials: mats,
+    navigation: DEMO_NAVIGATION_ADAPTER,
     setLightingMode,
     setPointLightsEnabled,
     setFloorFinish: apartmentShell.setFloorFinish,
@@ -902,7 +905,8 @@ export function buildBathroomScene(
     setDimensionMode,
     setObjectEdits,
     getEditableObjects,
-    updateCutaway,
+    updateCutaway: (viewMode, cameraPos, activePreset) =>
+      updateCutaway(viewMode, cameraPos, activePreset as CameraPresetId),
     updateBalconyDoor: apartmentShell.updateBalconyDoor,
     dispose,
   };

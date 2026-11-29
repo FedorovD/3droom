@@ -17,10 +17,15 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { buildBathroomScene, BathroomSceneController } from '../scene/buildBathroom';
+import { buildCustomApartmentScene } from '../scene/buildCustomApartment';
+import {
+  CustomApartmentProject,
+  findNearestVrViewpointInList,
+  findVrViewpointInList,
+} from '../scene/apartmentPlan';
 import { DesignConfig } from '../scene/designCatalog';
 import {
   CAMERA_PRESETS,
-  CameraPresetId,
   DimensionMode,
   FloorFinishId,
   LightingMode,
@@ -45,25 +50,14 @@ import {
   VariantShapeSpec,
 } from '../scene/objectCatalog';
 import {
-  getInitialWalkPose,
-  getRoomNameAt,
-  isInsideApartment,
-  resolveWalkCollision,
-  WALK_COLLIDERS,
-} from '../scene/walkCollision';
-import {
   loadPersistedCameraState,
   PersistedCameraState,
   savePersistedCameraState,
 } from '../state/storage';
 import {
   checkImmersiveVrSupport,
-  findNearestVrViewpoint,
-  getVrViewpoint,
   GyroPanoramaController,
   GyroStatus,
-  VR_VIEWPOINTS,
-  VrViewpointId,
 } from '../scene/vrPanorama';
 import {
   AvatarHeightCm,
@@ -76,7 +70,7 @@ import {
 const SCALE_AVATAR_ID = 'vr_scale_avatar';
 
 export interface VrViewportActions {
-  startGyroFromGesture: (viewpointId?: VrViewpointId) => Promise<void>;
+  startGyroFromGesture: (viewpointId?: string) => Promise<void>;
   stopGyro: () => void;
   enterWebXR: () => Promise<boolean>;
   exitWebXR: () => Promise<void>;
@@ -89,7 +83,8 @@ export interface SpawnPose {
 }
 
 interface BathroomViewportProps {
-  activePreset: CameraPresetId;
+  customApartment?: CustomApartmentProject | null;
+  activePreset: string;
   presetTrigger: number;
   viewMode: ViewMode;
   lightingMode: LightingMode;
@@ -122,12 +117,12 @@ interface BathroomViewportProps {
   >;
   focusPlacedObjectRef?: MutableRefObject<((objectId: string) => void) | null>;
   vrPanoMode: boolean;
-  vrViewpoint: VrViewpointId;
+  vrViewpoint: string;
   vrRecenterTrigger: number;
   onVrGyroStatusChange: (status: GyroStatus) => void;
   onXrSupportChange: (supported: boolean) => void;
   onXrSessionChange: (active: boolean) => void;
-  onVrViewpointChange: (id: VrViewpointId) => void;
+  onVrViewpointChange: (id: string) => void;
   vrActionsRef?: MutableRefObject<VrViewportActions | null>;
   avatarVisible: boolean;
   avatarHeightCm: AvatarHeightCm;
@@ -228,6 +223,7 @@ function getTargetPixelRatio(isSoftwareGl: boolean): number {
 }
 
 export function BathroomViewport({
+  customApartment = null,
   activePreset,
   presetTrigger,
   viewMode,
@@ -286,7 +282,7 @@ export function BathroomViewport({
   // Mutable refs so React state updates never recreate the WebGL context
   const controllerRef = useRef<BathroomSceneController | null>(null);
   const viewModeRef = useRef<ViewMode>(viewMode);
-  const activePresetRef = useRef<CameraPresetId>(activePreset);
+  const activePresetRef = useRef<string>(activePreset);
   const walkModeRef = useRef<boolean>(walkMode);
   const onRoomChangeRef = useRef(onCurrentRoomChange);
   const objectEditsRef = useRef<ObjectEditsMap>(objectEdits);
@@ -308,13 +304,13 @@ export function BathroomViewport({
   const syncSelectionHighlightRef = useRef<(() => void) | null>(null);
   const shadowDirtyRef = useRef<boolean>(false);
   const vrPanoModeRef = useRef<boolean>(vrPanoMode);
-  const vrViewpointRef = useRef<VrViewpointId>(vrViewpoint);
+  const vrViewpointRef = useRef<string>(vrViewpoint);
   const onVrGyroStatusRef = useRef(onVrGyroStatusChange);
   const onXrSupportRef = useRef(onXrSupportChange);
   const onXrSessionRef = useRef(onXrSessionChange);
   const onVrViewpointChangeRef = useRef(onVrViewpointChange);
   const syncVrPanoModeRef = useRef<((enabled: boolean) => void) | null>(null);
-  const moveVrViewpointRef = useRef<((id: VrViewpointId) => void) | null>(null);
+  const moveVrViewpointRef = useRef<((id: string) => void) | null>(null);
   const recenterVrRef = useRef<(() => void) | null>(null);
   const avatarVisibleRef = useRef<boolean>(avatarVisible);
   const avatarHeightCmRef = useRef<AvatarHeightCm>(avatarHeightCm);
@@ -458,8 +454,9 @@ export function BathroomViewport({
 
   // Sync apartment wall finish, stretch ceiling & furniture design config
   useEffect(() => {
+    objectEditsRef.current = objectEdits;
     controllerRef.current?.setDesignConfig(designConfig);
-    controllerRef.current?.setObjectEdits(objectEditsRef.current, glbEditCallbacksRef.current);
+    controllerRef.current?.setObjectEdits(objectEdits, glbEditCallbacksRef.current);
     // Deselect if the selected object's furniture category was turned off
     if (selectedIdRef.current && controllerRef.current) {
       const candidates = controllerRef.current.getEditableObjects(selectedIdRef.current);
@@ -529,8 +526,10 @@ export function BathroomViewport({
   useEffect(() => {
     if (presetTrigger === 0) return;
     if (walkModeRef.current || vrPanoModeRef.current) return;
+    const presets = controllerRef.current?.navigation.cameraPresets ?? CAMERA_PRESETS;
     const preset =
-      CAMERA_PRESETS.find((p) => p.id === activePresetRef.current) ?? CAMERA_PRESETS[0];
+      presets.find((p) => p.id === activePresetRef.current) ?? presets[0];
+    if (!preset) return;
     transitionRef.current = {
       active: true,
       pos: preset.position,
@@ -600,10 +599,28 @@ export function BathroomViewport({
     container.appendChild(renderer.domElement);
 
     const maxAnisotropy = Math.min(renderer.capabilities.getMaxAnisotropy(), 8);
-    const bathroom = buildBathroomScene(maxAnisotropy, isSoftwareGl, () => {
-      requestRenderRef.current?.();
-    });
+    const bathroom = customApartment
+      ? buildCustomApartmentScene(customApartment, maxAnisotropy, isSoftwareGl, () => {
+          requestRenderRef.current?.();
+        })
+      : buildBathroomScene(maxAnisotropy, isSoftwareGl, () => {
+          requestRenderRef.current?.();
+        });
     controllerRef.current = bathroom;
+
+    const nav = bathroom.navigation;
+    const navBounds = nav.bounds;
+    const navColliders = nav.colliders;
+    const getPresetById = (id: string) =>
+      nav.cameraPresets.find((p) => p.id === id) ?? nav.cameraPresets[0];
+    const getActiveVrVp = (id: string) => findVrViewpointInList(nav.vrViewpoints, id);
+    const getNearestVrVp = (x: number, z: number) =>
+      findNearestVrViewpointInList(nav.vrViewpoints, x, z);
+
+    if (!avatarPoseRef.current.placed) {
+      avatarPoseRef.current.x = navBounds.centerX;
+      avatarPoseRef.current.z = navBounds.centerZ;
+    }
 
     // Subtle floor destination ring shown briefly when clicking the floor in Walk Mode
     const walkMarkerGeo = new THREE.RingGeometry(0.11, 0.145, 32);
@@ -742,9 +759,8 @@ export function BathroomViewport({
     bathroom.scene.environment = envTarget.texture;
     pmremGenerator.dispose();
 
-    const savedCam = loadPersistedCameraState();
-    const initialPreset =
-      CAMERA_PRESETS.find((p) => p.id === activePresetRef.current) ?? CAMERA_PRESETS[0];
+    const savedCam: PersistedCameraState = customApartment ? {} : loadPersistedCameraState();
+    const initialPreset = getPresetById(activePresetRef.current);
     const startFov = savedCam.orbit?.fov ?? initialPreset.fov;
     const startPos = savedCam.orbit?.position ?? initialPreset.position;
     const startTarget = savedCam.orbit?.target ?? initialPreset.target;
@@ -766,7 +782,7 @@ export function BathroomViewport({
     controls.zoomSpeed = 0.9;
     controls.panSpeed = 0.78;
     controls.minDistance = 0.45;
-    controls.maxDistance = 24;
+    controls.maxDistance = Math.max(24, Math.hypot(navBounds.width, navBounds.depth) * 2.4);
     controls.maxPolarAngle = Math.PI * 0.86;
     controls.minPolarAngle = 0.06;
     controls.update();
@@ -776,17 +792,18 @@ export function BathroomViewport({
     }
 
     const savedWalkSafe = savedCam.walk
-      ? resolveWalkCollision(savedCam.walk.x, savedCam.walk.z)
+      ? nav.resolveWalkCollision(savedCam.walk.x, savedCam.walk.z)
       : null;
+    const defaultWalkVp = nav.vrViewpoints[0];
 
     // First-person walkthrough state
     const walkState = {
-      x: savedWalkSafe ? savedWalkSafe.x : 7.42,
-      z: savedWalkSafe ? savedWalkSafe.z : 2.15,
+      x: savedWalkSafe ? savedWalkSafe.x : defaultWalkVp.x,
+      z: savedWalkSafe ? savedWalkSafe.z : defaultWalkVp.z,
       eyeY: getEyeHeight(),
-      yaw: savedCam.walk?.yaw ?? 0,
+      yaw: savedCam.walk?.yaw ?? defaultWalkVp.initialYaw,
       pitch: savedCam.walk?.pitch ?? 0,
-      targetYaw: savedCam.walk?.yaw ?? 0,
+      targetYaw: savedCam.walk?.yaw ?? defaultWalkVp.initialYaw,
       targetPitch: savedCam.walk?.pitch ?? 0,
       vx: 0,
       vz: 0,
@@ -809,9 +826,9 @@ export function BathroomViewport({
 
     // VR 360° panoramic state + WebXR (Oculus Quest 2) session state
     const panoState = {
-      x: VR_VIEWPOINTS[0].x,
-      z: VR_VIEWPOINTS[0].z,
-      yaw: VR_VIEWPOINTS[0].initialYaw,
+      x: defaultWalkVp.x,
+      z: defaultWalkVp.z,
+      yaw: defaultWalkVp.initialYaw,
       prevOrbitFov: startFov,
       isDragging: false,
       lastX: 0,
@@ -935,7 +952,9 @@ export function BathroomViewport({
           fov: Number(camera.fov.toFixed(1)),
         };
       }
-      savePersistedCameraState(persistedCamCache);
+      if (!customApartment) {
+        savePersistedCameraState(persistedCamCache);
+      }
     };
 
     if (captureCameraRef) {
@@ -974,8 +993,12 @@ export function BathroomViewport({
         }
         _camRight.crossVectors(horizDir, _upAxis).normalize();
 
-        let sx = 5.2;
-        let sz = 4.2;
+        let sx = navBounds.centerX;
+        let sz = navBounds.centerZ;
+        const clampMinX = navBounds.minX + 0.35;
+        const clampMaxX = Math.max(clampMinX + 0.2, navBounds.maxX - 0.35);
+        const clampMinZ = navBounds.minZ + 0.35;
+        const clampMaxZ = Math.max(clampMinZ + 0.2, navBounds.maxZ - 0.35);
 
         if (walkModeRef.current || vrPanoModeRef.current) {
           sx = camPos.x + horizDir.x * 1.65;
@@ -985,10 +1008,10 @@ export function BathroomViewport({
           let usedFloorHit = false;
           if (_camDir.y < -0.08 && camPos.y > 0.15) {
             const tFloor = -camPos.y / _camDir.y;
-            if (tFloor >= 1.1 && tFloor <= 6.2) {
+            if (tFloor >= 1.1 && tFloor <= 8.5) {
               const hx = camPos.x + _camDir.x * tFloor;
               const hz = camPos.z + _camDir.z * tFloor;
-              if (hx >= 0.45 && hx <= 10.25 && hz >= 0.45 && hz <= 8.15) {
+              if (hx >= navBounds.minX + 0.2 && hx <= navBounds.maxX - 0.2 && hz >= navBounds.minZ + 0.2 && hz <= navBounds.maxZ - 0.2) {
                 sx = hx;
                 sz = hz;
                 usedFloorHit = true;
@@ -1000,7 +1023,7 @@ export function BathroomViewport({
               controls.target.x - camPos.x,
               controls.target.z - camPos.z
             );
-            if (distToTarget >= 0.8 && distToTarget <= 5.5) {
+            if (distToTarget >= 0.8 && distToTarget <= 6.5) {
               sx = controls.target.x;
               sz = controls.target.z;
             } else {
@@ -1011,8 +1034,8 @@ export function BathroomViewport({
         }
 
         // Clamp cleanly inside the apartment interior floor area
-        sx = THREE.MathUtils.clamp(sx, 0.72, 10.0);
-        sz = THREE.MathUtils.clamp(sz, 0.72, 7.92);
+        sx = THREE.MathUtils.clamp(sx, clampMinX, clampMaxX);
+        sz = THREE.MathUtils.clamp(sz, clampMinZ, clampMaxZ);
 
         // Gently offset sideways if another placed item already occupies this exact spot
         for (let attempt = 0; attempt < 6; attempt++) {
@@ -1027,8 +1050,8 @@ export function BathroomViewport({
           }
           if (!crowded) break;
           const step = ((attempt % 2 === 0 ? 1 : -1) * (Math.floor(attempt / 2) + 1)) * 0.55;
-          sx = THREE.MathUtils.clamp(sx + _camRight.x * step, 0.72, 10.0);
-          sz = THREE.MathUtils.clamp(sz + _camRight.z * step, 0.72, 7.92);
+          sx = THREE.MathUtils.clamp(sx + _camRight.x * step, clampMinX, clampMaxX);
+          sz = THREE.MathUtils.clamp(sz + _camRight.z * step, clampMinZ, clampMaxZ);
         }
 
         let sy = 0;
@@ -1068,7 +1091,7 @@ export function BathroomViewport({
       scaleAvatar.group.updateMatrixWorld(true);
 
       const currentEyeY = getEyeHeight();
-      const roomForWrist = getRoomNameAt(panoState.x, panoState.z);
+      const roomForWrist = nav.getRoomNameAt(panoState.x, panoState.z);
       xrHands[0].setWristInfo(roomForWrist, avatarHeightCmRef.current);
       xrHands[1].setWristInfo(roomForWrist, avatarHeightCmRef.current);
 
@@ -1105,8 +1128,8 @@ export function BathroomViewport({
         dirZ /= dirLen;
       }
 
-      let sx = 5.35;
-      let sz = 3.85;
+      let sx = navBounds.centerX;
+      let sz = navBounds.centerZ;
       if (walkModeRef.current || vrPanoModeRef.current || xrPresenting) {
         const originX = xrPresenting ? _xrHeadPos.x : camPos.x;
         const originZ = xrPresenting ? _xrHeadPos.z : camPos.z;
@@ -1116,10 +1139,10 @@ export function BathroomViewport({
         let usedFloorHit = false;
         if (_camDir.y < -0.08 && camPos.y > 0.15) {
           const tFloor = -camPos.y / _camDir.y;
-          if (tFloor >= 1.1 && tFloor <= 6.2) {
+          if (tFloor >= 1.1 && tFloor <= 8.5) {
             const hx = camPos.x + _camDir.x * tFloor;
             const hz = camPos.z + _camDir.z * tFloor;
-            if (hx >= 0.5 && hx <= 10.2 && hz >= 0.5 && hz <= 8.1) {
+            if (hx >= navBounds.minX + 0.2 && hx <= navBounds.maxX - 0.2 && hz >= navBounds.minZ + 0.2 && hz <= navBounds.maxZ - 0.2) {
               sx = hx;
               sz = hz;
               usedFloorHit = true;
@@ -1131,7 +1154,7 @@ export function BathroomViewport({
             controls.target.x - camPos.x,
             controls.target.z - camPos.z
           );
-          if (distToTarget >= 0.8 && distToTarget <= 5.5) {
+          if (distToTarget >= 0.8 && distToTarget <= 6.5) {
             sx = controls.target.x;
             sz = controls.target.z;
           } else {
@@ -1141,9 +1164,13 @@ export function BathroomViewport({
         }
       }
 
-      const safe = resolveWalkCollision(
-        THREE.MathUtils.clamp(sx, 0.72, 9.95),
-        THREE.MathUtils.clamp(sz, 0.72, 7.9)
+      const avMinX = navBounds.minX + 0.35;
+      const avMaxX = Math.max(avMinX + 0.2, navBounds.maxX - 0.35);
+      const avMinZ = navBounds.minZ + 0.35;
+      const avMaxZ = Math.max(avMinZ + 0.2, navBounds.maxZ - 0.35);
+      const safe = nav.resolveWalkCollision(
+        THREE.MathUtils.clamp(sx, avMinX, avMaxX),
+        THREE.MathUtils.clamp(sz, avMinZ, avMaxZ)
       );
       const lookFromX = xrPresenting ? _xrHeadPos.x : camPos.x;
       const lookFromZ = xrPresenting ? _xrHeadPos.z : camPos.z;
@@ -1202,7 +1229,7 @@ export function BathroomViewport({
         }
 
         if (cam.walk) {
-          const safe = resolveWalkCollision(cam.walk.x, cam.walk.z);
+          const safe = nav.resolveWalkCollision(cam.walk.x, cam.walk.z);
           walkState.x = safe.x;
           walkState.z = safe.z;
           walkState.eyeY = getEyeHeight();
@@ -1230,7 +1257,7 @@ export function BathroomViewport({
           if (!cam.walk) {
             const fallbackOrbitPos = cam.orbit?.position ?? [camera.position.x, camera.position.y, camera.position.z];
             const fallbackOrbitTgt = cam.orbit?.target ?? [controls.target.x, controls.target.y, controls.target.z];
-            const pose = getInitialWalkPose(
+            const pose = nav.getInitialWalkPose(
               new THREE.Vector3(...fallbackOrbitPos),
               new THREE.Vector3(...fallbackOrbitTgt),
               activePresetRef.current
@@ -1247,12 +1274,11 @@ export function BathroomViewport({
           camera.rotation.set(walkState.pitch, walkState.yaw, 0, 'YXZ');
           camera.fov = 60;
           camera.updateProjectionMatrix();
-          const room = getRoomNameAt(walkState.x, walkState.z);
+          const room = nav.getRoomNameAt(walkState.x, walkState.z);
           walkState.lastRoom = room;
           onRoomChangeRef.current(room);
         } else {
-          const presetFallback =
-            CAMERA_PRESETS.find((p) => p.id === activePresetRef.current) ?? CAMERA_PRESETS[0];
+          const presetFallback = getPresetById(activePresetRef.current);
           const orbitPos = cam.orbit?.position ?? presetFallback.position;
           const orbitTarget = cam.orbit?.target ?? presetFallback.target;
           const orbitFov = cam.orbit?.fov ?? presetFallback.fov;
@@ -1265,7 +1291,9 @@ export function BathroomViewport({
           controls.update();
         }
 
-        savePersistedCameraState(persistedCamCache);
+        if (!customApartment) {
+          savePersistedCameraState(persistedCamCache);
+        }
         shadowDirtyRef.current = true;
         requestRender();
       };
@@ -1284,7 +1312,7 @@ export function BathroomViewport({
       if (enabled) {
         transitionRef.current.active = false;
         controls.enabled = false;
-        const pose = getInitialWalkPose(
+        const pose = nav.getInitialWalkPose(
           camera.position,
           controls.target,
           activePresetRef.current
@@ -1304,7 +1332,7 @@ export function BathroomViewport({
         camera.fov = 60;
         camera.updateProjectionMatrix();
 
-        const room = getRoomNameAt(walkState.x, walkState.z);
+        const room = nav.getRoomNameAt(walkState.x, walkState.z);
         walkState.lastRoom = room;
         onRoomChangeRef.current(room);
       } else {
@@ -1336,7 +1364,7 @@ export function BathroomViewport({
     };
 
     const teleportXrHeadTo = (targetX: number, targetZ: number, nextYaw?: number) => {
-      const safe = resolveWalkCollision(targetX, targetZ);
+      const safe = nav.resolveWalkCollision(targetX, targetZ);
       if (nextYaw !== undefined) {
         vrRig.rotation.set(0, nextYaw, 0);
       }
@@ -1348,7 +1376,7 @@ export function BathroomViewport({
       panoState.z = _xrHeadPos.z;
       xrWalkVx = 0;
       xrWalkVz = 0;
-      const room = getRoomNameAt(panoState.x, panoState.z);
+      const room = nav.getRoomNameAt(panoState.x, panoState.z);
       if (room !== xrLastRoom) {
         xrLastRoom = room;
         onRoomChangeRef.current(room);
@@ -1357,8 +1385,8 @@ export function BathroomViewport({
     };
 
     const isPointBlockedByWall = (x: number, z: number): boolean => {
-      for (let i = 0; i < WALK_COLLIDERS.length; i++) {
-        const b = WALK_COLLIDERS[i];
+      for (let i = 0; i < navColliders.length; i++) {
+        const b = navColliders[i];
         if (x >= b.x0 + 0.01 && x <= b.x1 - 0.01 && z >= b.z0 + 0.01 && z <= b.z1 - 0.01) {
           return true;
         }
@@ -1366,9 +1394,9 @@ export function BathroomViewport({
       return false;
     };
 
-    const placePanoAtViewpoint = (id: VrViewpointId) => {
-      const vp = getVrViewpoint(id);
-      const safe = resolveWalkCollision(vp.x, vp.z);
+    const placePanoAtViewpoint = (id: string) => {
+      const vp = getActiveVrVp(id);
+      const safe = nav.resolveWalkCollision(vp.x, vp.z);
       panoState.x = safe.x;
       panoState.z = safe.z;
       panoState.yaw = vp.initialYaw;
@@ -1378,9 +1406,9 @@ export function BathroomViewport({
       } else if (vrPanoModeRef.current) {
         camera.position.set(safe.x, getEyeHeight(), safe.z);
         gyroController.recenter(vp.initialYaw);
-        onRoomChangeRef.current(getRoomNameAt(safe.x, safe.z));
+        onRoomChangeRef.current(nav.getRoomNameAt(safe.x, safe.z));
       } else {
-        onRoomChangeRef.current(getRoomNameAt(safe.x, safe.z));
+        onRoomChangeRef.current(nav.getRoomNameAt(safe.x, safe.z));
       }
       shadowDirtyRef.current = true;
       requestRender();
@@ -1389,7 +1417,7 @@ export function BathroomViewport({
     moveVrViewpointRef.current = placePanoAtViewpoint;
 
     recenterVrRef.current = () => {
-      const vp = getVrViewpoint(vrViewpointRef.current);
+      const vp = getActiveVrVp(vrViewpointRef.current);
       if (xrPresenting) {
         teleportXrHeadTo(panoState.x, panoState.z, vp.initialYaw);
       } else {
@@ -1409,8 +1437,8 @@ export function BathroomViewport({
         controls.enabled = false;
         panoState.prevOrbitFov = camera.fov;
 
-        const vp = getVrViewpoint(vrViewpointRef.current);
-        const safe = resolveWalkCollision(vp.x, vp.z);
+        const vp = getActiveVrVp(vrViewpointRef.current);
+        const safe = nav.resolveWalkCollision(vp.x, vp.z);
         panoState.x = safe.x;
         panoState.z = safe.z;
         panoState.yaw = vp.initialYaw;
@@ -1419,7 +1447,7 @@ export function BathroomViewport({
         camera.fov = 72;
         camera.updateProjectionMatrix();
 
-        onRoomChangeRef.current(getRoomNameAt(safe.x, safe.z));
+        onRoomChangeRef.current(nav.getRoomNameAt(safe.x, safe.z));
         shadowDirtyRef.current = true;
         requestRender();
       } else {
@@ -1605,13 +1633,13 @@ export function BathroomViewport({
         if (xrWalkVx !== 0 || xrWalkVz !== 0) {
           const desiredX = _xrHeadPos.x + xrWalkVx * dt;
           const desiredZ = _xrHeadPos.z + xrWalkVz * dt;
-          const safe = resolveWalkCollision(desiredX, desiredZ);
+          const safe = nav.resolveWalkCollision(desiredX, desiredZ);
           vrRig.position.x += safe.x - _xrHeadPos.x;
           vrRig.position.z += safe.z - _xrHeadPos.z;
           refreshXrWorldHead();
           panoState.x = _xrHeadPos.x;
           panoState.z = _xrHeadPos.z;
-          const room = getRoomNameAt(panoState.x, panoState.z);
+          const room = nav.getRoomNameAt(panoState.x, panoState.z);
           if (room !== xrLastRoom) {
             xrLastRoom = room;
             onRoomChangeRef.current(room);
@@ -1642,7 +1670,7 @@ export function BathroomViewport({
             vrRig.position.x += headX - _xrHeadPos.x;
             vrRig.position.z += headZ - _xrHeadPos.z;
             refreshXrWorldHead();
-            const safeAfterTurn = resolveWalkCollision(_xrHeadPos.x, _xrHeadPos.z);
+            const safeAfterTurn = nav.resolveWalkCollision(_xrHeadPos.x, _xrHeadPos.z);
             vrRig.position.x += safeAfterTurn.x - _xrHeadPos.x;
             vrRig.position.z += safeAfterTurn.z - _xrHeadPos.z;
             refreshXrWorldHead();
@@ -1658,8 +1686,8 @@ export function BathroomViewport({
         if (cyclePressed && !xrCycleBtnLatch) {
           xrCycleBtnLatch = true;
           xrTeleportArmed = false;
-          const idx = VR_VIEWPOINTS.findIndex((v) => v.id === vrViewpointRef.current);
-          const nextVp = VR_VIEWPOINTS[(idx + 1) % VR_VIEWPOINTS.length];
+          const idx = nav.vrViewpoints.findIndex((v) => v.id === vrViewpointRef.current);
+          const nextVp = nav.vrViewpoints[(idx + 1) % nav.vrViewpoints.length];
           vrViewpointRef.current = nextVp.id;
           onVrViewpointChangeRef.current(nextVp.id);
           placePanoAtViewpoint(nextVp.id);
@@ -1767,10 +1795,10 @@ export function BathroomViewport({
 
           if (hitSomething && !blockedByWall) {
             const distFromHead = Math.hypot(hitX - _xrHeadPos.x, hitZ - _xrHeadPos.z);
-            if (distFromHead > 0.18 && distFromHead < 9.5 && isInsideApartment(hitX, hitZ)) {
-              const safe = resolveWalkCollision(hitX, hitZ);
+            if (distFromHead > 0.18 && distFromHead < 9.5 && nav.isInsideApartment(hitX, hitZ)) {
+              const safe = nav.resolveWalkCollision(hitX, hitZ);
               const shift = Math.hypot(safe.x - hitX, safe.z - hitZ);
-              if (shift < 0.34 && isInsideApartment(safe.x, safe.z)) {
+              if (shift < 0.34 && nav.isInsideApartment(safe.x, safe.z)) {
                 xrTeleportValid = true;
                 xrTeleportX = safe.x;
                 xrTeleportZ = safe.z;
@@ -1826,7 +1854,7 @@ export function BathroomViewport({
         }
 
         // 6. Animate stylized VR hands (finger curl on trigger/grip, pointer when aiming teleport)
-        const activeRoomName = xrLastRoom || getRoomNameAt(_xrHeadPos.x, _xrHeadPos.z);
+        const activeRoomName = xrLastRoom || nav.getRoomNameAt(_xrHeadPos.x, _xrHeadPos.z);
         for (let c = 0; c < 2; c++) {
           const hand = xrCtrlHandedness[c];
           const isConnected = hand !== null;
@@ -1872,7 +1900,7 @@ export function BathroomViewport({
         lastXrStatsMs = now;
         const { calls, triangles } = renderer.info.render;
         console.info('[WebXR]', {
-          room: getRoomNameAt(_xrHeadPos.x, _xrHeadPos.z),
+          room: nav.getRoomNameAt(_xrHeadPos.x, _xrHeadPos.z),
           hz: activeXrSession?.frameRate, fps: lastDisplayedFps, calls, triangles,
           framebufferScale: xrScale, pointLights: xrPointLights, doorMoved,
         });
@@ -1881,7 +1909,7 @@ export function BathroomViewport({
 
     const enterWebXR = async (): Promise<boolean> => {
       try {
-        const nav = navigator as Navigator & {
+        const xrNav = navigator as Navigator & {
           xr?: {
             requestSession: (
               mode: string,
@@ -1889,18 +1917,18 @@ export function BathroomViewport({
             ) => Promise<XRSession>;
           };
         };
-        if (!nav.xr) return false;
+        if (!xrNav.xr) return false;
         if (activeXrSession) return true;
 
         let useFloorSpace = true;
         let session: RateAwareSession;
         try {
-          session = await nav.xr.requestSession('immersive-vr', {
+          session = await xrNav.xr.requestSession('immersive-vr', {
             optionalFeatures: ['local-floor', 'bounded-floor', 'hand-tracking'],
           });
         } catch {
           useFloorSpace = false;
-          session = await nav.xr.requestSession('immersive-vr', {
+          session = await xrNav.xr.requestSession('immersive-vr', {
             optionalFeatures: ['local'],
           });
         }
@@ -1923,7 +1951,7 @@ export function BathroomViewport({
         renderer.xr.setFramebufferScaleFactor(xrScale);
         renderer.xr.setReferenceSpaceType(useFloorSpace ? 'local-floor' : 'local');
 
-        const safe = resolveWalkCollision(panoState.x, panoState.z);
+        const safe = nav.resolveWalkCollision(panoState.x, panoState.z);
         panoState.x = safe.x;
         panoState.z = safe.z;
         vrRig.position.set(safe.x, useFloorSpace ? 0 : getEyeHeight(), safe.z);
@@ -1959,7 +1987,7 @@ export function BathroomViewport({
 
           // Restore camera back into root scene at final VR world position
           bathroom.scene.add(camera);
-          const finalPos = resolveWalkCollision(panoState.x, panoState.z);
+          const finalPos = nav.resolveWalkCollision(panoState.x, panoState.z);
           camera.position.set(finalPos.x, getEyeHeight(), finalPos.z);
           camera.aspect =
             (container.clientWidth || window.innerWidth) /
@@ -2007,10 +2035,10 @@ export function BathroomViewport({
 
     if (vrActionsRef) {
       vrActionsRef.current = {
-        startGyroFromGesture: async (viewpointId?: VrViewpointId) => {
+        startGyroFromGesture: async (viewpointId?: string) => {
           const targetVp = viewpointId
-            ? getVrViewpoint(viewpointId)
-            : findNearestVrViewpoint(camera.position.x, camera.position.z);
+            ? getActiveVrVp(viewpointId)
+            : getNearestVrVp(camera.position.x, camera.position.z);
           vrViewpointRef.current = targetVp.id;
           onVrViewpointChangeRef.current(targetVp.id);
           await gyroController.start(targetVp.initialYaw);
@@ -2105,8 +2133,8 @@ export function BathroomViewport({
       dz: number
     ): [number, number, number] => {
       if (id === SCALE_AVATAR_ID) {
-        const ax = THREE.MathUtils.clamp(dx, 0.55, 10.15);
-        const az = THREE.MathUtils.clamp(dz, 0.55, 8.1);
+        const ax = THREE.MathUtils.clamp(dx, navBounds.minX + 0.25, navBounds.maxX - 0.25);
+        const az = THREE.MathUtils.clamp(dz, navBounds.minZ + 0.25, navBounds.maxZ - 0.25);
         avatarPoseRef.current.x = Number(ax.toFixed(3));
         avatarPoseRef.current.z = Number(az.toFixed(3));
         avatarPoseRef.current.placed = true;
@@ -2782,8 +2810,8 @@ export function BathroomViewport({
         _raycaster.setFromCamera(_ndc, camera);
         if (_raycaster.ray.intersectPlane(_floorPlane, _floorHit)) {
           const dist = Math.hypot(_floorHit.x - walkState.x, _floorHit.z - walkState.z);
-          if (dist > 0.2 && dist < 13 && isInsideApartment(_floorHit.x, _floorHit.z)) {
-            const safe = resolveWalkCollision(_floorHit.x, _floorHit.z);
+          if (dist > 0.2 && dist < 16 && nav.isInsideApartment(_floorHit.x, _floorHit.z)) {
+            const safe = nav.resolveWalkCollision(_floorHit.x, _floorHit.z);
             walkState.clickTarget = { x: safe.x, z: safe.z };
             walkState.stuckTime = 0;
             walkMarker.position.set(safe.x, 0.012, safe.z);
@@ -3016,7 +3044,7 @@ export function BathroomViewport({
           const prevZ = walkState.z;
           const stepX = walkState.x + walkState.vx * dt;
           const stepZ = walkState.z + walkState.vz * dt;
-          const resolved = resolveWalkCollision(stepX, stepZ);
+          const resolved = nav.resolveWalkCollision(stepX, stepZ);
           walkState.x = resolved.x;
           walkState.z = resolved.z;
 
@@ -3062,7 +3090,7 @@ export function BathroomViewport({
           camera.position.set(walkState.x, walkState.eyeY, walkState.z);
           camera.rotation.set(walkState.pitch, walkState.yaw, 0, 'YXZ');
 
-          const room = getRoomNameAt(walkState.x, walkState.z);
+          const room = nav.getRoomNameAt(walkState.x, walkState.z);
           if (room !== walkState.lastRoom) {
             walkState.lastRoom = room;
             onRoomChangeRef.current(room);
@@ -3192,7 +3220,7 @@ export function BathroomViewport({
     if (walkModeRef.current) {
       controls.enabled = false;
       if (!savedWalkSafe) {
-        const pose = getInitialWalkPose(camera.position, controls.target, activePresetRef.current);
+        const pose = nav.getInitialWalkPose(camera.position, controls.target, activePresetRef.current);
         walkState.x = pose.x;
         walkState.z = pose.z;
         walkState.yaw = pose.yaw;
@@ -3205,7 +3233,7 @@ export function BathroomViewport({
       camera.rotation.set(walkState.pitch, walkState.yaw, 0, 'YXZ');
       camera.fov = 60;
       camera.updateProjectionMatrix();
-      const room = getRoomNameAt(walkState.x, walkState.z);
+      const room = nav.getRoomNameAt(walkState.x, walkState.z);
       walkState.lastRoom = room;
       onRoomChangeRef.current(room);
     }

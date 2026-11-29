@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
+  Building2,
   Check,
   ChevronDown,
   ChevronUp,
@@ -9,10 +10,12 @@ import {
   Glasses,
   Lamp,
   Layers,
+  LayoutGrid,
   Loader2,
   Maximize2,
   Minimize2,
   Moon,
+  Pencil,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -21,9 +24,17 @@ import {
   SlidersHorizontal,
   Sofa,
   Sun,
+  Trash2,
   User,
   X,
 } from 'lucide-react';
+import {
+  ApartmentCameraPreset,
+  ApartmentVrViewpoint,
+  computeApartmentBounds,
+  CustomApartmentProject,
+  DEMO_APARTMENT_ID,
+} from '../scene/apartmentPlan';
 import {
   BEDROOM_STYLES,
   CEILING_STYLES,
@@ -36,8 +47,6 @@ import {
   WALL_FINISHES,
 } from '../scene/designCatalog';
 import {
-  CAMERA_PRESETS,
-  CameraPresetId,
   DimensionMode,
   FLOOR_FINISHES,
   FloorFinishId,
@@ -51,14 +60,17 @@ import {
   ObjectEditsMap,
 } from '../scene/editableObjects';
 import {
+  EDITABLE_TYPE_META,
+  EDITABLE_TYPE_ORDER,
   EditableObjectType,
   getVariantById,
   getVariantsForType,
   getVariantThumbnail,
   groupEditableIdsByType,
   isEditableObjectEnabledInDesign,
+  ObjectVariantSpec,
 } from '../scene/objectCatalog';
-import { GyroStatus, VR_VIEWPOINTS, VrViewpointId } from '../scene/vrPanorama';
+import { GyroStatus } from '../scene/vrPanorama';
 import { AVATAR_HEIGHT_PRESETS, AvatarHeightCm } from '../scene/vrAvatar';
 import { DesignTab, WallZoneTab } from '../state/storage';
 
@@ -75,14 +87,22 @@ export interface SharedBannerState {
 }
 
 interface ControlDockProps {
-  activePreset: CameraPresetId;
-  onSelectPreset: (preset: CameraPresetId) => void;
+  activeApartmentId: string;
+  activeApartment: CustomApartmentProject | null;
+  customApartments: CustomApartmentProject[];
+  onSelectApartment: (id: string) => void;
+  onCreateApartment: () => void;
+  onEditApartment: (project?: CustomApartmentProject) => void;
+  cameraPresets: ApartmentCameraPreset[];
+  vrViewpoints: ApartmentVrViewpoint[];
+  activePreset: string;
+  onSelectPreset: (preset: string) => void;
   walkMode: boolean;
   onToggleWalkMode: () => void;
   vrPanoMode: boolean;
   onToggleVrPanoMode: () => void;
-  vrViewpoint: VrViewpointId;
-  onSelectVrViewpoint: (id: VrViewpointId) => void;
+  vrViewpoint: string;
+  onSelectVrViewpoint: (id: string) => void;
   vrGyroStatus: GyroStatus;
   onRecenterVr: () => void;
   xrSupported: boolean;
@@ -116,6 +136,7 @@ interface ControlDockProps {
   customPendingCount: number;
   customSyncedCount: number;
   onOpenCatalogModal: (initialType?: EditableObjectType) => void;
+  onPlaceVariantInScene: (variant: ObjectVariantSpec) => void;
   onReplaceObject: (id: string, variantId: string | null) => void;
   onResetObjects: (ids: string[]) => void;
   shareState: SharePanelState;
@@ -131,6 +152,14 @@ interface ControlDockProps {
 }
 
 export function ControlDock({
+  activeApartmentId,
+  activeApartment,
+  customApartments,
+  onSelectApartment,
+  onCreateApartment,
+  onEditApartment,
+  cameraPresets,
+  vrViewpoints,
   activePreset,
   onSelectPreset,
   walkMode,
@@ -172,6 +201,7 @@ export function ControlDock({
   customPendingCount,
   customSyncedCount,
   onOpenCatalogModal,
+  onPlaceVariantInScene,
   onReplaceObject,
   onResetObjects,
   shareState,
@@ -186,16 +216,35 @@ export function ControlDock({
   onPlaceAvatarBeforeView,
 }: ControlDockProps) {
   void catalogVersion;
+  void currentRoom;
   const [restoreListOpen, setRestoreListOpen] = useState(false);
   const [selectedRestoreIds, setSelectedRestoreIds] = useState<string[]>([]);
   const [catalogGroupsOpen, setCatalogGroupsOpen] = useState(false);
   const [openTypeGroup, setOpenTypeGroup] = useState<EditableObjectType | null>(null);
   const [activeCatalogItemId, setActiveCatalogItemId] = useState<string | null>(null);
+  const [projectMenuOpen, setProjectMenuOpen] = useState(false);
+  const [customFurnitureCat, setCustomFurnitureCat] = useState<EditableObjectType>('sofa');
+  const projectMenuRef = useRef<HTMLDivElement | null>(null);
+
+  const isCustomApartment = Boolean(activeApartment);
+  const activeAptBounds = activeApartment ? computeApartmentBounds(activeApartment.rooms) : null;
+
+  useEffect(() => {
+    if (!projectMenuOpen) return;
+    const onDocDown = (e: PointerEvent) => {
+      if (projectMenuRef.current && !projectMenuRef.current.contains(e.target as Node)) {
+        setProjectMenuOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', onDocDown);
+    return () => window.removeEventListener('pointerdown', onDocDown);
+  }, [projectMenuOpen]);
 
   const editedEntries = Object.entries(objectEdits);
   const editedObjectsCount = editedEntries.length;
   const groupedEdited = groupEditableIdsByType(editedEntries.map(([id]) => id));
   const groupedAllEditable = groupEditableIdsByType(ALL_EDITABLE_IDS);
+  const placedEntries = editedEntries.filter(([id, e]) => isPlacedObjectId(id) && !e.deleted);
 
   // Keep checked IDs synchronized with currently edited objects and close panel when empty
   useEffect(() => {
@@ -293,6 +342,185 @@ export function ControlDock({
 
   return (
     <>
+      {/* Top-Left Compact Apartment Project Switcher (Demo + User Plans + New/Edit 2D Plan) */}
+      <div
+        ref={projectMenuRef}
+        className="pointer-events-none fixed top-3 left-3 z-20 flex flex-col items-start gap-1.5 select-none sm:top-5 sm:left-5"
+        aria-label="Выбор плана"
+      >
+        <div className="pointer-events-auto flex flex-wrap items-center gap-1">
+          {/* Active Apartment Dropdown Trigger */}
+          <button
+            type="button"
+            onClick={() => setProjectMenuOpen((v) => !v)}
+            aria-expanded={projectMenuOpen}
+            className="flex max-w-[210px] items-center gap-2 border border-white/12 bg-[#171918]/95 px-2.5 py-2 text-left shadow-2xl transition-colors hover:border-white/25 hover:bg-[#1e2220] sm:max-w-[265px]"
+          >
+            <Building2 className="h-3.5 w-3.5 shrink-0 text-[#9cb8a4]" />
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5">
+                <span className="truncate text-[11px] font-semibold tracking-tight text-[#f0efec] sm:text-xs">
+                  {activeApartment ? activeApartment.name : 'Брест · 55.2 м²'}
+                </span>
+                {!activeApartment && (
+                  <span className="shrink-0 border border-[#7a9181]/50 bg-[#1e2922] px-1 py-0.5 text-[8.5px] font-semibold tracking-wider text-[#a9cbb3] uppercase">
+                    Демо
+                  </span>
+                )}
+              </div>
+              <div className="font-mono-nums truncate text-[9.5px] text-[#9b9991]">
+                {activeApartment && activeAptBounds
+                  ? `${activeAptBounds.totalAreaM2.toFixed(1)} м² · ${activeApartment.rooms.length} пом. · H=${activeApartment.ceilingHeightM} м`
+                  : 'Демонстрационный проект'}
+              </div>
+            </div>
+            {projectMenuOpen ? (
+              <ChevronUp className="h-3.5 w-3.5 shrink-0 text-[#9c9a93]" />
+            ) : (
+              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#9c9a93]" />
+            )}
+          </button>
+
+          {/* Create New Apartment Button */}
+          <button
+            type="button"
+            onClick={() => {
+              setProjectMenuOpen(false);
+              onCreateApartment();
+            }}
+            title="Создать новый план по картинке или шаблону"
+            className="flex items-center gap-1.5 border border-[#7a9181]/55 bg-[#1e2821]/96 px-2.5 py-2.5 text-[11px] font-semibold text-[#dcebe0] shadow-2xl transition-colors hover:border-[#8fa896] hover:bg-[#27362c] hover:text-white sm:text-xs"
+          >
+            <Plus className="h-3.5 w-3.5 text-[#9cb8a4]" />
+            <span className="hidden sm:inline">Новый план</span>
+            <span className="sm:hidden">Новый</span>
+          </button>
+
+          {/* Edit 2D Plan Button (only for custom apartments) */}
+          {activeApartment && (
+            <button
+              type="button"
+              onClick={() => {
+                setProjectMenuOpen(false);
+                onEditApartment(activeApartment);
+              }}
+              title="Редактировать комнаты, размеры, двери и окна на 2D-плане"
+              className="flex items-center gap-1.5 border border-white/14 bg-[#171918]/95 px-2.5 py-2.5 text-[11px] font-medium text-[#e4e2db] shadow-2xl transition-colors hover:border-[#7a9181]/70 hover:bg-[#212724] hover:text-white sm:text-xs"
+            >
+              <LayoutGrid className="h-3.5 w-3.5 text-[#9cb8a4]" />
+              <span>План 2D</span>
+            </button>
+          )}
+        </div>
+
+        {/* Project Switcher Dropdown */}
+        {projectMenuOpen && (
+          <div className="pointer-events-auto w-[285px] max-w-[calc(100vw-24px)] border border-white/15 bg-[#171918]/98 shadow-2xl">
+            <div className="border-b border-white/8 px-3 py-2 text-[10px] font-semibold tracking-wide text-[#98a69c] uppercase">
+              Демо-план
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                onSelectApartment(DEMO_APARTMENT_ID);
+                setProjectMenuOpen(false);
+              }}
+              className={`flex w-full items-center justify-between gap-2 px-3 py-2 text-left transition-colors ${
+                activeApartmentId === DEMO_APARTMENT_ID
+                  ? 'bg-[#222c25] text-white'
+                  : 'text-[#d4d2cb] hover:bg-white/[0.04]'
+              }`}
+            >
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 text-xs font-semibold">
+                  <span>Брест · 55.2 м²</span>
+                  <span className="border border-[#7a9181]/50 bg-[#1e2922] px-1 text-[8.5px] text-[#a9cbb3] uppercase">
+                    Демо
+                  </span>
+                </div>
+                <div className="text-[10px] text-[#9b9991]">
+                  Готовые концепции, вся мебель и VR-тур
+                </div>
+              </div>
+              {activeApartmentId === DEMO_APARTMENT_ID && (
+                <Check className="h-3.5 w-3.5 shrink-0 text-[#9cb8a4]" />
+              )}
+            </button>
+
+            <div className="flex items-center justify-between border-y border-white/8 bg-[#141615] px-3 py-2">
+              <span className="text-[10px] font-semibold tracking-wide text-[#98a69c] uppercase">
+                Мои планы ({customApartments.length})
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setProjectMenuOpen(false);
+                  onCreateApartment();
+                }}
+                className="text-[10.5px] font-medium text-[#9cb8a4] hover:text-white"
+              >
+                + Новый план
+              </button>
+            </div>
+
+            {customApartments.length === 0 ? (
+              <div className="px-3 py-3 text-[11px] leading-snug text-[#96948c]">
+                Пока нет своих планов. Нажмите «Новый план», чтобы загрузить картинку планировки и получить 3D.
+              </div>
+            ) : (
+              <div className="max-h-[260px] divide-y divide-white/8 overflow-y-auto">
+                {customApartments.map((apt) => {
+                  const isCur = activeApartmentId === apt.id;
+                  const b = computeApartmentBounds(apt.rooms);
+                  return (
+                    <div
+                      key={apt.id}
+                      className={`flex items-center justify-between gap-1.5 px-2.5 py-2 transition-colors ${
+                        isCur ? 'bg-[#222c25]' : 'hover:bg-white/[0.04]'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onSelectApartment(apt.id);
+                          setProjectMenuOpen(false);
+                        }}
+                        className="min-w-0 flex-1 text-left"
+                      >
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className={`truncate text-xs font-medium ${
+                              isCur ? 'text-white' : 'text-[#dedcd5]'
+                            }`}
+                          >
+                            {apt.name}
+                          </span>
+                          {isCur && <Check className="h-3 w-3 shrink-0 text-[#9cb8a4]" />}
+                        </div>
+                        <div className="font-mono-nums text-[10px] text-[#96948c]">
+                          {b.totalAreaM2.toFixed(1)} м² · {apt.rooms.length} пом. · {apt.openings.length} проёмов
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setProjectMenuOpen(false);
+                          onEditApartment(apt);
+                        }}
+                        title="Редактировать 2D-план"
+                        className="flex h-7 w-7 shrink-0 items-center justify-center border border-white/10 bg-[#1c201e] text-[#a9b8ad] transition-colors hover:border-[#7a9181]/60 hover:text-white"
+                      >
+                        <Pencil className="h-3 w-3" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
       {/* Subtle Top-Center Banner When Loading / Opening a Shared Link */}
       {sharedBanner && (
         <div
@@ -321,7 +549,7 @@ export function ControlDock({
       {/* Top-Right Collapsible Design & Finish Configurator (Дизайн и отделка) */}
       <aside
         className="pointer-events-none fixed top-3 right-3 z-20 flex flex-col items-end select-none sm:top-5 sm:right-5"
-        aria-label="Дизайн и отделка квартиры"
+        aria-label="Дизайн и отделка"
       >
         <div
           className={`pointer-events-auto border border-white/12 bg-[#171918]/95 shadow-2xl transition-[width] duration-200 ${
@@ -359,57 +587,90 @@ export function ControlDock({
 
           {finishMenuOpen && (
             <div className="flex max-h-[calc(100dvh-146px)] flex-col border-t border-white/10">
-              {/* Quick Curated Concepts Strip + Reset */}
+              {/* Quick Curated Concepts Strip (Demo) OR Custom Plan Summary Strip */}
               <div className="border-b border-white/10 bg-[#141615] px-2.5 py-2">
-                <div className="mb-1.5 flex items-center justify-between gap-2">
-                  <span className="text-[10px] font-medium tracking-wide text-[#9c9a93] uppercase">
-                    Готовые концепции
-                  </span>
-                  <button
-                    type="button"
-                    onClick={onResetDesign}
-                    className="flex items-center gap-1 px-1.5 py-0.5 text-[10px] text-[#a3a19a] transition-colors hover:bg-white/[0.05] hover:text-[#f0efec]"
-                    title="Вернуть базовую отделку без мебели"
-                  >
-                    <RotateCcw className="h-2.5 w-2.5" />
-                    <span>Сброс</span>
-                  </button>
-                </div>
-                <div className="grid grid-cols-3 gap-1">
-                  {DESIGN_PRESETS.map((preset) => {
-                    const isSelected = activeConceptId === preset.id;
-                    return (
+                {isCustomApartment && activeApartment && activeAptBounds ? (
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="truncate text-[11px] font-semibold text-[#eceae3]">
+                        {activeApartment.name}
+                      </div>
+                      <div className="font-mono-nums text-[9.5px] text-[#95a49a]">
+                        {activeAptBounds.totalAreaM2.toFixed(1)} м² · {activeApartment.rooms.length} пом. · H={activeApartment.ceilingHeightM} м
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1">
                       <button
-                        key={preset.id}
                         type="button"
-                        onClick={() => onApplyConcept(preset)}
-                        className={`flex flex-col gap-1 border px-1.5 py-1.5 text-left transition-colors ${
-                          isSelected
-                            ? 'border-[#7a9181] bg-[#222a24]'
-                            : 'border-white/8 bg-[#1c1f1e] hover:border-white/20 hover:bg-[#242826]'
-                        }`}
-                        title={preset.subtitle}
+                        onClick={() => onEditApartment(activeApartment)}
+                        className="flex items-center gap-1 border border-[#7a9181]/50 bg-[#1f2922] px-2 py-1 text-[10px] font-medium text-[#dce9df] hover:bg-[#2a382e]"
                       >
-                        <div className="flex h-2 w-full overflow-hidden border border-white/10">
-                          {preset.swatches.map((hex, idx) => (
-                            <span
-                              key={idx}
-                              className="h-full flex-1"
-                              style={{ backgroundColor: hex }}
-                            />
-                          ))}
-                        </div>
-                        <span
-                          className={`line-clamp-2 text-[10px] leading-tight font-medium ${
-                            isSelected ? 'text-[#f0efec]' : 'text-[#cfcdc6]'
-                          }`}
-                        >
-                          {preset.label}
-                        </span>
+                        <LayoutGrid className="h-3 w-3" />
+                        <span>План 2D</span>
                       </button>
-                    );
-                  })}
-                </div>
+                      <button
+                        type="button"
+                        onClick={onResetDesign}
+                        className="flex items-center gap-1 px-1.5 py-1 text-[10px] text-[#a3a19a] transition-colors hover:bg-white/[0.05] hover:text-[#f0efec]"
+                        title="Сбросить отделку и убранную мебель"
+                      >
+                        <RotateCcw className="h-2.5 w-2.5" />
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <div className="mb-1.5 flex items-center justify-between gap-2">
+                      <span className="text-[10px] font-medium tracking-wide text-[#9c9a93] uppercase">
+                        Готовые концепции
+                      </span>
+                      <button
+                        type="button"
+                        onClick={onResetDesign}
+                        className="flex items-center gap-1 px-1.5 py-0.5 text-[10px] text-[#a3a19a] transition-colors hover:bg-white/[0.05] hover:text-[#f0efec]"
+                        title="Вернуть базовую отделку без мебели"
+                      >
+                        <RotateCcw className="h-2.5 w-2.5" />
+                        <span>Сброс</span>
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1">
+                      {DESIGN_PRESETS.map((preset) => {
+                        const isSelected = activeConceptId === preset.id;
+                        return (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            onClick={() => onApplyConcept(preset)}
+                            className={`flex flex-col gap-1 border px-1.5 py-1.5 text-left transition-colors ${
+                              isSelected
+                                ? 'border-[#7a9181] bg-[#222a24]'
+                                : 'border-white/8 bg-[#1c1f1e] hover:border-white/20 hover:bg-[#242826]'
+                            }`}
+                            title={preset.subtitle}
+                          >
+                            <div className="flex h-2 w-full overflow-hidden border border-white/10">
+                              {preset.swatches.map((hex, idx) => (
+                                <span
+                                  key={idx}
+                                  className="h-full flex-1"
+                                  style={{ backgroundColor: hex }}
+                                />
+                              ))}
+                            </div>
+                            <span
+                              className={`line-clamp-2 text-[10px] leading-tight font-medium ${
+                                isSelected ? 'text-[#f0efec]' : 'text-[#cfcdc6]'
+                              }`}
+                            >
+                              {preset.label}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </>
+                )}
                 {editedObjectsCount > 0 && (
                   <div className="mt-2 border border-[#7a9181]/35 bg-[#191e1b]">
                     <button
@@ -837,6 +1098,152 @@ export function ControlDock({
                         })}
                       </div>
                     </section>
+                  </div>
+                ) : isCustomApartment ? (
+                  <div className="flex flex-col gap-3">
+                    {/* Custom Catalog & 3D Generation Launcher */}
+                    <section aria-label="Свой каталог предметов">
+                      <button
+                        type="button"
+                        onClick={() => onOpenCatalogModal()}
+                        className="flex w-full items-center justify-between gap-2 border border-[#7a9181]/45 bg-[#1c2620] px-2.5 py-2 text-left transition-colors hover:border-[#8fa896] hover:bg-[#243229]"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#e6f0e9]">
+                            <Plus className="h-3.5 w-3.5 shrink-0 text-[#9cb8a4]" />
+                            <span className="truncate">Свой каталог и 3D-генерация</span>
+                          </div>
+                          <div className="truncate text-[9.5px] text-[#9eb0a3]">
+                            Фото + размеры → GLB (сервер) или Gemini
+                          </div>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1">
+                          {customPendingCount > 0 && (
+                            <span className="font-mono-nums border border-[#c4a163]/50 bg-[#2d2619] px-1.5 py-0.5 text-[9.5px] font-semibold text-[#ecd099]">
+                              +{customPendingCount}
+                            </span>
+                          )}
+                          {customSyncedCount > 0 && (
+                            <span className="font-mono-nums border border-[#7a9181]/45 bg-[#223227] px-1.5 py-0.5 text-[9.5px] font-semibold text-[#b3d4bd]">
+                              {customSyncedCount}
+                            </span>
+                          )}
+                        </div>
+                      </button>
+                    </section>
+
+                    {/* Quick 1-Click Furniture Placement Picker */}
+                    <section aria-label="Добавить мебель на план">
+                      <h2 className="mb-1.5 text-[10px] font-semibold tracking-wide text-[#b5b3ac] uppercase">
+                        Добавить мебель в комнату
+                      </h2>
+                      <div className="mb-2 flex flex-wrap gap-1">
+                        {EDITABLE_TYPE_ORDER.map((typeKey) => {
+                          const info = EDITABLE_TYPE_META[typeKey];
+                          const variants = getVariantsForType(typeKey);
+                          if (variants.length === 0) return null;
+                          const isSel = customFurnitureCat === typeKey;
+                          return (
+                            <button
+                              key={typeKey}
+                              type="button"
+                              onClick={() => setCustomFurnitureCat(typeKey)}
+                              className={`border px-1.5 py-1 text-[10px] font-medium transition-colors ${
+                                isSel
+                                  ? 'border-[#7a9181] bg-[#232d26] text-white'
+                                  : 'border-white/8 bg-[#1b1e1d] text-[#b9b7b0] hover:border-white/20 hover:text-white'
+                              }`}
+                            >
+                              {info.shortLabel}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {getVariantsForType(customFurnitureCat).map((variant) => {
+                          const thumb = getVariantThumbnail(variant, variant.id);
+                          return (
+                            <button
+                              key={variant.id}
+                              type="button"
+                              onClick={() => onPlaceVariantInScene(variant)}
+                              className="group overflow-hidden border border-white/10 bg-[#1a1e1c] text-left transition-colors hover:border-[#7a9181] hover:bg-[#222c25]"
+                              title={`Поставить «${variant.label}» перед камерой`}
+                            >
+                              <div className="relative h-14 w-full overflow-hidden border-b border-white/8 bg-[#141715]">
+                                {thumb && (
+                                  <img
+                                    src={thumb}
+                                    alt={variant.label}
+                                    className="h-full w-full object-cover"
+                                  />
+                                )}
+                                <span className="absolute right-1 bottom-1 border border-white/15 bg-[#171918]/90 px-1 py-0.5 text-[8.5px] font-medium text-[#cfe2d4] opacity-90 group-hover:bg-[#7a9181] group-hover:text-[#111412]">
+                                  + В комнату
+                                </span>
+                              </div>
+                              <div className="px-1.5 py-1">
+                                <div className="truncate text-[10px] font-medium text-[#e7e5de]">
+                                  {variant.label}
+                                </div>
+                                {variant.subtitle && (
+                                  <div className="truncate text-[9px] text-[#8f928d]">
+                                    {variant.subtitle}
+                                  </div>
+                                )}
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </section>
+
+                    {/* Placed Furniture List */}
+                    {placedEntries.length > 0 && (
+                      <section
+                        aria-label="Установленная мебель"
+                        className="border border-white/10 bg-[#141715] p-2"
+                      >
+                        <div className="mb-1.5 flex items-center justify-between text-[10px] font-semibold tracking-wide text-[#9db0a2] uppercase">
+                          <span>На этом плане ({placedEntries.length})</span>
+                          <button
+                            type="button"
+                            onClick={() => onResetObjects(placedEntries.map(([id]) => id))}
+                            className="text-[9.5px] font-normal text-[#c8a3a3] normal-case hover:text-white"
+                          >
+                            Очистить
+                          </button>
+                        </div>
+                        <div className="max-h-40 space-y-1 overflow-y-auto">
+                          {placedEntries.map(([id, edit]) => {
+                            const spec = getVariantById(edit.variant);
+                            return (
+                              <div
+                                key={id}
+                                className="flex items-center justify-between gap-2 border border-white/8 bg-[#1a1e1c] px-2 py-1"
+                              >
+                                <span className="truncate text-[10.5px] text-[#e5e3dc]">
+                                  {spec?.label ?? getEditableLabel(id)}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => onResetObjects([id])}
+                                  className="shrink-0 p-0.5 text-[#a69090] hover:text-[#f0c0c0]"
+                                  title="Удалить предмет"
+                                >
+                                  <Trash2 className="h-3 w-3" />
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </section>
+                    )}
+
+                    <p className="border-t border-white/8 pt-2 text-[10px] leading-snug text-[#8f8d86]">
+                      Двойной клик по предмету в 3D — переместить, повернуть, заменить или удалить.
+                    </p>
                   </div>
                 ) : (
                   <div className="flex flex-col gap-3">
@@ -1393,9 +1800,9 @@ export function ControlDock({
               aria-label="VR панорамный режим"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
-                {/* 6 Standing Room Panoramic Points */}
+                {/* Standing Room Panoramic Points */}
                 <div className="no-scrollbar flex flex-nowrap items-center gap-1 overflow-x-auto sm:flex-wrap">
-                  {VR_VIEWPOINTS.map((vp) => {
+                  {vrViewpoints.map((vp) => {
                     const active = vrViewpoint === vp.id;
                     return (
                       <button
@@ -1665,7 +2072,7 @@ export function ControlDock({
 
                 <div className="mx-0.5 h-5 w-px shrink-0 bg-white/10" aria-hidden="true" />
 
-                {CAMERA_PRESETS.map((preset) => {
+                {cameraPresets.map((preset) => {
                   const isActive = !walkMode && !vrPanoMode && activePreset === preset.id;
                   return (
                     <button
@@ -1803,27 +2210,39 @@ export function ControlDock({
                   <span>Аватар</span>
                 </button>
 
-                {/* Share Current Environment & Camera as Short Link */}
-                <button
-                  type="button"
-                  onClick={onShareScene}
-                  disabled={shareState.status === 'saving'}
-                  title="Сохранить окружение, отделку, мебель, позиции и камеру в короткую ссылку"
-                  className={`flex shrink-0 items-center gap-1.5 px-2 py-1.5 text-[11px] font-medium whitespace-nowrap transition-colors sm:px-2.5 sm:text-xs ${
-                    shareState.status === 'ready'
-                      ? 'bg-[#7a9181] text-[#111412]'
-                      : 'border border-[#7a9181]/40 bg-[#202722] text-[#d6e4da] hover:bg-[#2a342d] hover:text-white disabled:opacity-65'
-                  }`}
-                >
-                  {shareState.status === 'saving' ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Share2 className="h-3.5 w-3.5" />
-                  )}
-                  <span>
-                    {shareState.status === 'saving' ? 'Сохранение…' : 'Поделиться'}
-                  </span>
-                </button>
+                {/* Share Current Environment (Demo) OR Edit 2D Plan (Custom Apartment) */}
+                {isCustomApartment && activeApartment ? (
+                  <button
+                    type="button"
+                    onClick={() => onEditApartment(activeApartment)}
+                    title="Открыть редактор 2D-плана: комнаты, размеры, двери и окна"
+                    className="flex shrink-0 items-center gap-1.5 border border-[#7a9181]/45 bg-[#202722] px-2 py-1.5 text-[11px] font-medium whitespace-nowrap text-[#d6e4da] transition-colors hover:bg-[#2a342d] hover:text-white sm:px-2.5 sm:text-xs"
+                  >
+                    <LayoutGrid className="h-3.5 w-3.5" />
+                    <span>План 2D</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={onShareScene}
+                    disabled={shareState.status === 'saving'}
+                    title="Сохранить окружение, отделку, мебель, позиции и камеру в короткую ссылку"
+                    className={`flex shrink-0 items-center gap-1.5 px-2 py-1.5 text-[11px] font-medium whitespace-nowrap transition-colors sm:px-2.5 sm:text-xs ${
+                      shareState.status === 'ready'
+                        ? 'bg-[#7a9181] text-[#111412]'
+                        : 'border border-[#7a9181]/40 bg-[#202722] text-[#d6e4da] hover:bg-[#2a342d] hover:text-white disabled:opacity-65'
+                    }`}
+                  >
+                    {shareState.status === 'saving' ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Share2 className="h-3.5 w-3.5" />
+                    )}
+                    <span>
+                      {shareState.status === 'saving' ? 'Сохранение…' : 'Поделиться'}
+                    </span>
+                  </button>
+                )}
               </div>
             </div>
           </div>

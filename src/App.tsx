@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ApartmentStudioModal } from './components/ApartmentStudioModal';
 import {
   BathroomViewport,
   SpawnPose,
@@ -7,12 +8,19 @@ import {
 import { CatalogManagerModal } from './components/CatalogManagerModal';
 import { ControlDock, SharedBannerState, SharePanelState } from './components/ControlDock';
 import {
+  buildApartmentCameraPresets,
+  buildApartmentVrViewpoints,
+  CustomApartmentProject,
+  DEFAULT_APARTMENT_DESIGN_STATE,
+  DEMO_APARTMENT_ID,
+  DEMO_NAVIGATION_ADAPTER,
+} from './scene/apartmentPlan';
+import {
   CuratedDesignPreset,
   DEFAULT_DESIGN_CONFIG,
   DesignConfig,
 } from './scene/designCatalog';
 import {
-  CAMERA_PRESETS,
   CameraPresetId,
   DimensionMode,
   FloorFinishId,
@@ -28,11 +36,21 @@ import {
   EditableObjectType,
   getEditableDesignGroup,
   GlbYawFixDeg,
+  ObjectVariantSpec,
   registerCustomVariants,
   VariantShapeSpec,
 } from './scene/objectCatalog';
-import { GyroStatus, VrViewpointId } from './scene/vrPanorama';
+import { GyroStatus } from './scene/vrPanorama';
 import { AvatarHeightCm } from './scene/vrAvatar';
+import {
+  deleteCustomApartment,
+  listCustomApartments,
+  loadActiveApartmentId,
+  readLocalCustomApartments,
+  saveActiveApartmentId,
+  saveCustomApartment,
+  stripLeakedDemoEdits,
+} from './state/apartments';
 import {
   backfillRelativeGlbUrls,
   checkFurniture3DHealth,
@@ -58,32 +76,125 @@ import {
 } from './state/storage';
 
 export default function App() {
-  const [initialState] = useState(loadPersistedAppState);
+  const [bootData] = useState(() => {
+    const demoState = loadPersistedAppState();
+    const localRaw = readLocalCustomApartments();
+    const localApts = localRaw.map((apt) => stripLeakedDemoEdits(apt, demoState.objectEdits).project);
+    const savedId = getShareIdFromUrl() ? DEMO_APARTMENT_ID : loadActiveApartmentId();
+    const activeApt =
+      savedId === DEMO_APARTMENT_ID ? null : localApts.find((a) => a.id === savedId) ?? null;
+    const activeId = activeApt ? activeApt.id : DEMO_APARTMENT_ID;
+    return { demoState, localApts, activeApt, activeId };
+  });
 
-  const [activePreset, setActivePreset] = useState<CameraPresetId>(initialState.activePreset);
+  // Multi-apartment project state: Demo ('demo') is always preserved intact and strictly isolated
+  const [customApartments, setCustomApartments] = useState<CustomApartmentProject[]>(
+    bootData.localApts
+  );
+  const [activeApartmentId, setActiveApartmentId] = useState<string>(bootData.activeId);
+  const [stateOwnerId, setStateOwnerId] = useState<string>(bootData.activeId);
+  const [studioModal, setStudioModal] = useState<{
+    open: boolean;
+    mode: 'create' | 'edit';
+    project: CustomApartmentProject | null;
+  }>({ open: false, mode: 'create', project: null });
+
+  const activeApartment = useMemo(
+    () =>
+      activeApartmentId === DEMO_APARTMENT_ID
+        ? null
+        : customApartments.find((a) => a.id === activeApartmentId) ?? null,
+    [activeApartmentId, customApartments]
+  );
+
+  const activeCameraPresets = useMemo(
+    () =>
+      activeApartment
+        ? buildApartmentCameraPresets(activeApartment.rooms, activeApartment.ceilingHeightM)
+        : DEMO_NAVIGATION_ADAPTER.cameraPresets,
+    [activeApartment]
+  );
+
+  const activeVrViewpoints = useMemo(
+    () =>
+      activeApartment
+        ? buildApartmentVrViewpoints(activeApartment.rooms)
+        : DEMO_NAVIGATION_ADAPTER.vrViewpoints,
+    [activeApartment]
+  );
+
+  // Geometry-only key so WebGL scene rebuilds on apartment switch or floorplan edits,
+  // but NEVER tears down on finish/lighting/furniture changes.
+  const viewportKey = useMemo(() => {
+    if (!activeApartment) return DEMO_APARTMENT_ID;
+    const geomSig = `${activeApartment.ceilingHeightM}|${activeApartment.rooms
+      .map((r) => `${r.id}:${r.name}:${r.kind}:${r.floorKind ?? ''}:${r.x},${r.z},${r.width},${r.depth}`)
+      .join(';')}|${activeApartment.openings
+      .map((o) => `${o.id}:${o.roomId}:${o.wall}:${o.kind}:${o.offsetM},${o.widthM},${o.heightM ?? ''},${o.sillM ?? ''}`)
+      .join(';')}`;
+    return `${activeApartment.id}_${geomSig}`;
+  }, [activeApartment]);
+
+  const bootDs = bootData.activeApt
+    ? bootData.activeApt.designState ?? DEFAULT_APARTMENT_DESIGN_STATE
+    : null;
+  const bootVps = bootData.activeApt ? buildApartmentVrViewpoints(bootData.activeApt.rooms) : null;
+
+  const [activePreset, setActivePreset] = useState<string>(
+    bootData.activeApt ? 'apartment' : bootData.demoState.activePreset
+  );
   const [presetTrigger, setPresetTrigger] = useState(0);
-  const [walkMode, setWalkMode] = useState(initialState.walkMode);
+  const [walkMode, setWalkMode] = useState(
+    bootData.activeApt ? false : bootData.demoState.walkMode
+  );
   const [vrPanoMode, setVrPanoMode] = useState(false);
-  const [vrViewpoint, setVrViewpoint] = useState<VrViewpointId>('living');
+  const [vrViewpoint, setVrViewpoint] = useState<string>(
+    bootVps ? bootVps[0]?.id ?? 'center' : 'living'
+  );
   const [vrRecenterTrigger, setVrRecenterTrigger] = useState(0);
   const [vrGyroStatus, setVrGyroStatus] = useState<GyroStatus>('idle');
   const [xrSupported, setXrSupported] = useState(false);
   const [xrSessionActive, setXrSessionActive] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
-  const [currentRoom, setCurrentRoom] = useState('Прихожая');
-  const [viewMode, setViewMode] = useState<ViewMode>(initialState.viewMode);
-  const [lightingMode, setLightingMode] = useState<LightingMode>(initialState.lightingMode);
-  const [floorFinish, setFloorFinish] = useState<FloorFinishId>(initialState.floorFinish);
-  const [designConfig, setDesignConfig] = useState<DesignConfig>(initialState.designConfig);
-  const [dimensionMode, setDimensionMode] = useState<DimensionMode>(initialState.dimensionMode);
-  const [dockCollapsed, setDockCollapsed] = useState(initialState.dockCollapsed);
-  const [finishMenuOpen, setFinishMenuOpen] = useState(initialState.finishMenuOpen);
-  const [activeTab, setActiveTab] = useState<DesignTab>(initialState.activeTab);
-  const [wallZoneTab, setWallZoneTab] = useState<WallZoneTab>(initialState.wallZoneTab);
-  const [objectEdits, setObjectEdits] = useState<ObjectEditsMap>(initialState.objectEdits);
-  const [avatarVisible, setAvatarVisible] = useState<boolean>(initialState.avatarVisible);
-  const [avatarHeightCm, setAvatarHeightCm] = useState<AvatarHeightCm>(initialState.avatarHeightCm);
+  const [currentRoom, setCurrentRoom] = useState(
+    bootData.activeApt
+      ? bootData.activeApt.rooms[0]?.name ?? bootData.activeApt.name
+      : 'Прихожая'
+  );
+  const [viewMode, setViewMode] = useState<ViewMode>(
+    bootData.activeApt ? 'cutaway' : bootData.demoState.viewMode
+  );
+  const [lightingMode, setLightingMode] = useState<LightingMode>(
+    bootDs ? bootDs.lightingMode : bootData.demoState.lightingMode
+  );
+  const [floorFinish, setFloorFinish] = useState<FloorFinishId>(
+    bootDs ? bootDs.floorFinish : bootData.demoState.floorFinish
+  );
+  const [designConfig, setDesignConfig] = useState<DesignConfig>(
+    bootDs
+      ? {
+          ...DEFAULT_DESIGN_CONFIG,
+          wallFinish: bootDs.wallFinish,
+          bedroomWallFinish: bootDs.bedroomWallFinish,
+          ceilingStyle: bootDs.ceilingStyle,
+        }
+      : bootData.demoState.designConfig
+  );
+  const [dimensionMode, setDimensionMode] = useState<DimensionMode>(
+    bootData.demoState.dimensionMode
+  );
+  const [dockCollapsed, setDockCollapsed] = useState(bootData.demoState.dockCollapsed);
+  const [finishMenuOpen, setFinishMenuOpen] = useState(bootData.demoState.finishMenuOpen);
+  const [activeTab, setActiveTab] = useState<DesignTab>(bootData.demoState.activeTab);
+  const [wallZoneTab, setWallZoneTab] = useState<WallZoneTab>(bootData.demoState.wallZoneTab);
+  const [objectEdits, setObjectEdits] = useState<ObjectEditsMap>(
+    bootDs ? { ...(bootDs.objectEdits ?? {}) } : bootData.demoState.objectEdits
+  );
+  const [avatarVisible, setAvatarVisible] = useState<boolean>(bootData.demoState.avatarVisible);
+  const [avatarHeightCm, setAvatarHeightCm] = useState<AvatarHeightCm>(
+    bootData.demoState.avatarHeightCm
+  );
   const [placeAvatarTrigger, setPlaceAvatarTrigger] = useState(0);
 
   const captureCameraRef = useRef<(() => PersistedCameraState) | null>(null);
@@ -120,7 +231,58 @@ export default function App() {
     setCatalogVersion((v) => v + 1);
   }, []);
 
-  // Load user's custom catalog items from Firestore once on startup so synced items are immediately live in 3D
+  /**
+   * Atomically switches active project and hydrates all scene state in a single React batch
+   * so Demo and custom plan objectEdits / finishes can NEVER mix for even a single render frame.
+   */
+  const applyProjectState = useCallback((targetProject: CustomApartmentProject | null) => {
+    setWalkMode(false);
+    setVrPanoMode(false);
+
+    if (!targetProject) {
+      const demo = loadPersistedAppState();
+      saveActiveApartmentId(DEMO_APARTMENT_ID);
+      setActiveApartmentId(DEMO_APARTMENT_ID);
+      setStateOwnerId(DEMO_APARTMENT_ID);
+      setActivePreset(demo.activePreset);
+      setViewMode(demo.viewMode);
+      setLightingMode(demo.lightingMode);
+      setFloorFinish(demo.floorFinish);
+      setDesignConfig(demo.designConfig);
+      setObjectEdits(demo.objectEdits);
+      setVrViewpoint('living');
+      setCurrentRoom('Прихожая');
+      return;
+    }
+
+    const ds = targetProject.designState ?? DEFAULT_APARTMENT_DESIGN_STATE;
+    const vps = buildApartmentVrViewpoints(targetProject.rooms);
+    const onlyPlacedEdits: ObjectEditsMap = {};
+    for (const [id, edit] of Object.entries(ds.objectEdits ?? {})) {
+      if (isPlacedObjectId(id)) {
+        onlyPlacedEdits[id] = edit;
+      }
+    }
+
+    saveActiveApartmentId(targetProject.id);
+    setActiveApartmentId(targetProject.id);
+    setStateOwnerId(targetProject.id);
+    setActivePreset('apartment');
+    setViewMode('cutaway');
+    setLightingMode(ds.lightingMode);
+    setFloorFinish(ds.floorFinish);
+    setDesignConfig({
+      ...DEFAULT_DESIGN_CONFIG,
+      wallFinish: ds.wallFinish,
+      bedroomWallFinish: ds.bedroomWallFinish,
+      ceilingStyle: ds.ceilingStyle,
+    });
+    setObjectEdits(onlyPlacedEdits);
+    setVrViewpoint(vps[0]?.id ?? 'center');
+    setCurrentRoom(targetProject.rooms[0]?.name ?? targetProject.name);
+  }, []);
+
+  // Load user's custom catalog items & custom apartments from Firestore + local cache on startup
   useEffect(() => {
     let cancelled = false;
     setCustomItemsLoading(true);
@@ -153,10 +315,83 @@ export default function App() {
       .finally(() => {
         if (!cancelled) setCustomItemsLoading(false);
       });
+
+    void listCustomApartments().then((apts) => {
+      if (cancelled) return;
+      const demoEdits = loadPersistedAppState().objectEdits;
+      const cleanedApts: CustomApartmentProject[] = [];
+      for (const apt of apts) {
+        const res = stripLeakedDemoEdits(apt, demoEdits);
+        cleanedApts.push(res.project);
+        if (res.cleaned) {
+          void saveCustomApartment(res.project).catch(() => {});
+        }
+      }
+      setCustomApartments(cleanedApts);
+      const savedId = getShareIdFromUrl() ? DEMO_APARTMENT_ID : loadActiveApartmentId();
+      if (savedId !== DEMO_APARTMENT_ID) {
+        const found = cleanedApts.find((a) => a.id === savedId) ?? null;
+        if (found) {
+          applyProjectState(found);
+        } else {
+          saveActiveApartmentId(DEMO_APARTMENT_ID);
+          applyProjectState(null);
+        }
+      }
+    });
+
     return () => {
       cancelled = true;
     };
-  }, [applyCustomCatalogItems]);
+  }, [applyCustomCatalogItems, applyProjectState]);
+
+  const handleSelectApartment = useCallback(
+    (id: string) => {
+      if (id === DEMO_APARTMENT_ID) {
+        applyProjectState(null);
+        return;
+      }
+      const found = customApartments.find((a) => a.id === id) ?? null;
+      applyProjectState(found);
+    },
+    [applyProjectState, customApartments]
+  );
+
+  const handleOpenCreateApartment = useCallback(() => {
+    setStudioModal({ open: true, mode: 'create', project: null });
+  }, []);
+
+  const handleOpenEditApartment = useCallback(
+    (project?: CustomApartmentProject) => {
+      const target = project ?? activeApartment;
+      if (!target) return;
+      setStudioModal({ open: true, mode: 'edit', project: target });
+    },
+    [activeApartment]
+  );
+
+  const handleSaveApartment = useCallback(
+    async (project: CustomApartmentProject) => {
+      const saved = await saveCustomApartment(project);
+      setCustomApartments((prev) => {
+        const exists = prev.some((a) => a.id === saved.id);
+        return exists ? prev.map((a) => (a.id === saved.id ? saved : a)) : [saved, ...prev];
+      });
+      applyProjectState(saved);
+      setStudioModal({ open: false, mode: 'create', project: null });
+    },
+    [applyProjectState]
+  );
+
+  const handleDeleteApartment = useCallback(
+    async (apartmentId: string) => {
+      await deleteCustomApartment(apartmentId);
+      setCustomApartments((prev) => prev.filter((a) => a.id !== apartmentId));
+      applyProjectState(null);
+      setStudioModal({ open: false, mode: 'create', project: null });
+    },
+    [applyProjectState]
+  );
 
   const customPendingCount = useMemo(
     () => customItems.filter((i) => i.status !== 'synced').length,
@@ -216,10 +451,27 @@ export default function App() {
     [applyCustomCatalogItems, customItems, glbYawBusyId]
   );
 
+  const handlePlaceVariantInScene = useCallback((variant: ObjectVariantSpec) => {
+    const pose = getSpawnPoseRef.current?.(variant.type, variant.shape) ?? {
+      position: [2.2, 0, 2.2] as [number, number, number],
+      rotY: 0,
+    };
+    const placedId = generatePlacedObjectId();
+    setObjectEdits((prev) => ({
+      ...prev,
+      [placedId]: {
+        variant: variant.id,
+        offset: pose.position,
+        ...(Math.abs(pose.rotY) >= 0.05 ? { rotY: pose.rotY } : {}),
+      },
+    }));
+    focusPlacedObjectRef.current?.(placedId);
+  }, []);
+
   const handlePlaceCatalogItemInScene = useCallback((item: CustomCatalogItem) => {
     if (item.status !== 'synced' || !item.spec) return;
     const pose = getSpawnPoseRef.current?.(item.type, item.spec.shape) ?? {
-      position: [5.2, 0, 4.2] as [number, number, number],
+      position: [2.2, 0, 2.2] as [number, number, number],
       rotY: 0,
     };
     const placedId = generatePlacedObjectId();
@@ -297,10 +549,17 @@ export default function App() {
     };
   }, []);
 
-  // Persist every finish, furniture item, object position/deletion, lighting, view, dimension & panel setting to localStorage
+  // Persist Demo state to localStorage ONLY when viewing Demo AND stateOwnerId matches Demo
   useEffect(() => {
+    if (
+      activeApartment ||
+      activeApartmentId !== DEMO_APARTMENT_ID ||
+      stateOwnerId !== DEMO_APARTMENT_ID
+    ) {
+      return;
+    }
     savePersistedAppState({
-      activePreset,
+      activePreset: activePreset as CameraPresetId,
       walkMode,
       viewMode,
       lightingMode,
@@ -316,6 +575,9 @@ export default function App() {
       avatarHeightCm,
     });
   }, [
+    activeApartment,
+    activeApartmentId,
+    stateOwnerId,
     activePreset,
     walkMode,
     viewMode,
@@ -330,6 +592,62 @@ export default function App() {
     objectEdits,
     avatarVisible,
     avatarHeightCm,
+  ]);
+
+  // Auto-save custom plan finishes, lighting & placed furniture ONLY when stateOwnerId matches activeApartment
+  const activeApartmentRef = useRef<CustomApartmentProject | null>(activeApartment);
+  useEffect(() => {
+    activeApartmentRef.current = activeApartment;
+  }, [activeApartment]);
+
+  useEffect(() => {
+    if (!activeApartment || stateOwnerId !== activeApartment.id) return;
+
+    const placedOnlyEdits: ObjectEditsMap = {};
+    for (const [id, edit] of Object.entries(objectEdits)) {
+      if (isPlacedObjectId(id)) {
+        placedOnlyEdits[id] = edit;
+      }
+    }
+
+    const nextDesignState = {
+      floorFinish,
+      wallFinish: designConfig.wallFinish,
+      bedroomWallFinish: designConfig.bedroomWallFinish,
+      ceilingStyle: designConfig.ceilingStyle,
+      lightingMode,
+      objectEdits: placedOnlyEdits,
+    };
+
+    const prevSig = JSON.stringify(activeApartment.designState ?? DEFAULT_APARTMENT_DESIGN_STATE);
+    const nextSig = JSON.stringify(nextDesignState);
+    if (prevSig === nextSig) return;
+
+    const targetAptId = activeApartment.id;
+    const timer = window.setTimeout(() => {
+      const latest = activeApartmentRef.current;
+      if (!latest || latest.id !== targetAptId) return;
+      const updated: CustomApartmentProject = {
+        ...latest,
+        designState: nextDesignState,
+        updatedAt: Date.now(),
+      };
+      setCustomApartments((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
+      void saveCustomApartment(updated).catch((err) => {
+        console.warn('Auto-save custom apartment designState failed:', err);
+      });
+    }, 850);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    activeApartment,
+    stateOwnerId,
+    floorFinish,
+    designConfig.wallFinish,
+    designConfig.bedroomWallFinish,
+    designConfig.ceilingStyle,
+    lightingMode,
+    objectEdits,
   ]);
 
   const handleToggleAvatar = useCallback(() => {
@@ -351,7 +669,7 @@ export default function App() {
       const liveCamera = captureCameraRef.current?.() ?? loadPersistedCameraState();
       const { url } = await createSharedScene(
         {
-          activePreset,
+          activePreset: activePreset as CameraPresetId,
           walkMode,
           viewMode,
           lightingMode,
@@ -664,16 +982,19 @@ export default function App() {
     );
   }, []);
 
-  const handleSelectPreset = useCallback((id: CameraPresetId) => {
-    const preset = CAMERA_PRESETS.find((p) => p.id === id);
-    setVrPanoMode(false);
-    setWalkMode(false);
-    setActivePreset(id);
-    setPresetTrigger((n) => n + 1);
-    if (preset) {
-      setViewMode(preset.preferredViewMode);
-    }
-  }, []);
+  const handleSelectPreset = useCallback(
+    (id: string) => {
+      const preset = activeCameraPresets.find((p) => p.id === id);
+      setVrPanoMode(false);
+      setWalkMode(false);
+      setActivePreset(id);
+      setPresetTrigger((n) => n + 1);
+      if (preset) {
+        setViewMode(preset.preferredViewMode);
+      }
+    },
+    [activeCameraPresets]
+  );
 
   const handleToggleWalkMode = useCallback(() => {
     setVrPanoMode(false);
@@ -701,7 +1022,7 @@ export default function App() {
     void vrActionsRef.current?.startGyroFromGesture();
   }, [vrPanoMode]);
 
-  const handleSelectVrViewpoint = useCallback((id: VrViewpointId) => {
+  const handleSelectVrViewpoint = useCallback((id: string) => {
     setVrViewpoint(id);
   }, []);
 
@@ -734,7 +1055,7 @@ export default function App() {
   // Keyboard shortcuts: 1-9 for camera views, F for Walk Mode, V for VR 360°, Esc to exit, H to toggle HUD
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (catalogModalOpen) return;
+      if (catalogModalOpen || studioModal.open) return;
       if (
         e.target instanceof HTMLInputElement ||
         e.target instanceof HTMLTextAreaElement ||
@@ -760,7 +1081,7 @@ export default function App() {
       } else if (e.code === 'KeyH') {
         setDockCollapsed((prev) => !prev);
       } else {
-        const match = CAMERA_PRESETS.find((p) => p.shortKey === e.key);
+        const match = activeCameraPresets.find((p) => p.shortKey === e.key);
         if (match) {
           handleSelectPreset(match.id);
         }
@@ -769,7 +1090,9 @@ export default function App() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
+    activeCameraPresets,
     catalogModalOpen,
+    studioModal.open,
     handleCloseSharePanel,
     handleSelectPreset,
     handleToggleVrPanoMode,
@@ -778,9 +1101,26 @@ export default function App() {
     vrPanoMode,
   ]);
 
+  const currentProjectId = activeApartment ? activeApartment.id : DEMO_APARTMENT_ID;
+  const scopedObjectEdits = useMemo<ObjectEditsMap>(() => {
+    if (stateOwnerId !== currentProjectId) {
+      return activeApartment ? { ...(activeApartment.designState?.objectEdits ?? {}) } : {};
+    }
+    if (!activeApartment) return objectEdits;
+    const onlyPlaced: ObjectEditsMap = {};
+    for (const [id, edit] of Object.entries(objectEdits)) {
+      if (isPlacedObjectId(id)) {
+        onlyPlaced[id] = edit;
+      }
+    }
+    return onlyPlaced;
+  }, [activeApartment, currentProjectId, objectEdits, stateOwnerId]);
+
   return (
     <main className="relative h-[100dvh] w-screen overflow-hidden bg-[#161817]">
       <BathroomViewport
+        key={viewportKey}
+        customApartment={activeApartment}
         activePreset={activePreset}
         presetTrigger={presetTrigger}
         viewMode={viewMode}
@@ -790,7 +1130,7 @@ export default function App() {
         dimensionMode={dimensionMode}
         walkMode={walkMode}
         onCurrentRoomChange={setCurrentRoom}
-        objectEdits={objectEdits}
+        objectEdits={scopedObjectEdits}
         catalogVersion={catalogVersion}
         onOpenCatalogModal={handleOpenCatalogModal}
         onMoveObject={handleMoveObject}
@@ -821,6 +1161,14 @@ export default function App() {
       />
 
       <ControlDock
+        activeApartmentId={activeApartment ? activeApartment.id : DEMO_APARTMENT_ID}
+        activeApartment={activeApartment}
+        customApartments={customApartments}
+        onSelectApartment={handleSelectApartment}
+        onCreateApartment={handleOpenCreateApartment}
+        onEditApartment={handleOpenEditApartment}
+        cameraPresets={activeCameraPresets}
+        vrViewpoints={activeVrViewpoints}
         activePreset={activePreset}
         onSelectPreset={handleSelectPreset}
         walkMode={walkMode}
@@ -857,11 +1205,12 @@ export default function App() {
         onChangeActiveTab={setActiveTab}
         wallZoneTab={wallZoneTab}
         onChangeWallZoneTab={setWallZoneTab}
-        objectEdits={objectEdits}
+        objectEdits={scopedObjectEdits}
         catalogVersion={catalogVersion}
         customPendingCount={customPendingCount}
         customSyncedCount={customSyncedCount}
         onOpenCatalogModal={handleOpenCatalogModal}
+        onPlaceVariantInScene={handlePlaceVariantInScene}
         onReplaceObject={handleReplaceObject}
         onResetObjects={handleResetObjects}
         shareState={shareState}
@@ -891,6 +1240,15 @@ export default function App() {
           setCatalogTargetObj(null);
         }}
         onClose={handleCloseCatalogModal}
+      />
+
+      <ApartmentStudioModal
+        open={studioModal.open}
+        mode={studioModal.mode}
+        initialProject={studioModal.project}
+        onSave={handleSaveApartment}
+        onDelete={handleDeleteApartment}
+        onClose={() => setStudioModal((prev) => ({ ...prev, open: false }))}
       />
     </main>
   );
