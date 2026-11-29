@@ -151,6 +151,7 @@ const FURNITURE_3D_MAX_JSON_BYTES = 15_000_000;
 
 interface Furniture3DConfig {
   baseUrl: string;
+  publicBaseUrl?: string;
   token: string;
   hostname: string;
   protocol: string;
@@ -184,12 +185,21 @@ function getFurniture3DConfig(): Furniture3DConfig | null {
     }
     const baseUrl = parsed.href.endsWith('/') ? parsed.href : `${parsed.href}/`;
     const token = process.env.FURNITURE_3D_API_TOKEN?.trim() ?? '';
+    const isPrivateOrLoopback = isPrivateOrTailscaleHost(parsed.hostname);
+    // Only expose a clean credential-free public HTTPS base URL (e.g. Tailscale Funnel)
+    // so static deployments like GitHub Pages can fetch tokenless /models/{modelId}.glb directly.
+    const cleanPath = parsed.pathname.endsWith('/') ? parsed.pathname : `${parsed.pathname}/`;
+    const publicBaseUrl =
+      !isPrivateOrLoopback && parsed.protocol === 'https:'
+        ? `${parsed.origin}${cleanPath}`
+        : undefined;
     return {
       baseUrl,
+      publicBaseUrl,
       token,
       hostname: parsed.hostname,
       protocol: parsed.protocol,
-      isPrivateOrLoopback: isPrivateOrTailscaleHost(parsed.hostname),
+      isPrivateOrLoopback,
     };
   } catch {
     return null;
@@ -284,7 +294,8 @@ function formatFurniture3DUpstreamError(
 
 function sanitizeFurniture3DResponse(
   raw: Record<string, unknown>,
-  fallbackModelId?: string
+  fallbackModelId?: string,
+  publicBaseUrl?: string
 ): {
   modelId: string;
   modelUrl: string;
@@ -305,9 +316,21 @@ function sanitizeFurniture3DResponse(
   const rawModelUrl = typeof raw.modelUrl === 'string' ? raw.modelUrl.trim() : '';
   if (!modelId) return null;
 
-  const modelUrl = rawModelUrl.startsWith('/')
-    ? rawModelUrl.slice(0, 260)
+  const relativePath = rawModelUrl.startsWith('/')
+    ? rawModelUrl.slice(0, 200)
     : `/models/${encodeURIComponent(modelId)}.glb`;
+
+  let modelUrl = relativePath;
+  if (publicBaseUrl) {
+    try {
+      const absUrl = resolveFurniture3DUrl(publicBaseUrl, relativePath);
+      if (absUrl.length <= 290 && absUrl.endsWith('.glb')) {
+        modelUrl = absUrl;
+      }
+    } catch {
+      // Keep relative path fallback
+    }
+  }
 
   let dimensionsM: [number, number, number] | undefined;
   if (Array.isArray(raw.dimensionsM) && raw.dimensionsM.length === 3) {
@@ -1127,6 +1150,7 @@ async function startServer(): Promise<void> {
         backend: typeof data.backend === 'string' ? data.backend : undefined,
         busy: Boolean(data.busy),
         hasToken: Boolean(cfg.token),
+        ...(cfg.publicBaseUrl ? { publicBaseUrl: cfg.publicBaseUrl } : {}),
       });
     } catch (err) {
       res.status(200).json({
@@ -1263,7 +1287,7 @@ async function startServer(): Promise<void> {
         return;
       }
 
-      const clean = parsed ? sanitizeFurniture3DResponse(parsed) : null;
+      const clean = parsed ? sanitizeFurniture3DResponse(parsed, undefined, cfg.publicBaseUrl) : null;
       if (!clean) {
         res.status(502).json({
           error: 'Сервер Furniture 3D вернул некорректный ответ без modelId.',
@@ -1352,7 +1376,7 @@ async function startServer(): Promise<void> {
         return;
       }
 
-      const clean = parsed ? sanitizeFurniture3DResponse(parsed) : null;
+      const clean = parsed ? sanitizeFurniture3DResponse(parsed, undefined, cfg.publicBaseUrl) : null;
       if (!clean) {
         res.status(502).json({
           error: 'Сервер Furniture 3D вернул некорректный ответ при повороте модели.',

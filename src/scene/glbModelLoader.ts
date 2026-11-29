@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { ObjectVariantSpec } from './objectCatalog';
 import { getSlotPlacement } from './variantModels';
-import { resolveGlbModelUrl } from '../state/customCatalog';
+import { isLikelyStaticHosting, resolveGlbModelUrls } from '../state/customCatalog';
 
 const gltfLoader = new GLTFLoader();
 
@@ -129,15 +129,37 @@ async function loadRawGlbScene(spec: ObjectVariantSpec): Promise<{
   sceneRoot: THREE.Group;
   localBox: THREE.Box3;
 }> {
-  const url = resolveGlbModelUrl(spec);
-  if (!url) {
+  const candidateUrls = resolveGlbModelUrls(spec);
+  if (candidateUrls.length === 0) {
     throw new Error('У модели отсутствует корректный URL GLB-файла.');
   }
 
-  const gltf = await gltfLoader.loadAsync(url);
-  const sceneRoot = gltf.scene || new THREE.Group();
-  const localBox = prepareLoadedGlbScene(sceneRoot);
-  return { sceneRoot, localBox };
+  let lastErr: unknown = null;
+  for (const url of candidateUrls) {
+    try {
+      const gltf = await gltfLoader.loadAsync(url);
+      const sceneRoot = gltf.scene || new THREE.Group();
+      const localBox = prepareLoadedGlbScene(sceneRoot);
+      return { sceneRoot, localBox };
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+
+  const rawMsg = lastErr instanceof Error ? lastErr.message : String(lastErr ?? '');
+  if (isLikelyStaticHosting() && !candidateUrls.some((u) => /^https?:\/\//i.test(u))) {
+    throw new Error(
+      'У этой старой GLB-модели сохранён относительный адрес без домена. Откройте приложение один раз в AI Studio (чтобы адрес обновился в Firebase) или задайте VITE_FURNITURE_3D_API_URL при сборке.'
+    );
+  }
+  if (candidateUrls.some((u) => /^https?:\/\//i.test(u)) && /failed to fetch|cors|network/i.test(rawMsg)) {
+    throw new Error(
+      'Не удалось загрузить GLB напрямую по HTTPS (проверьте, что Tailscale Funnel работает и сервер Furniture 3D отдаёт CORS-заголовок Access-Control-Allow-Origin).'
+    );
+  }
+  throw lastErr instanceof Error
+    ? lastErr
+    : new Error('Не удалось загрузить GLB-файл модели.');
 }
 
 /**

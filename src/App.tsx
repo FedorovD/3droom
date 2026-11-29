@@ -34,6 +34,8 @@ import {
 import { GyroStatus, VrViewpointId } from './scene/vrPanorama';
 import { AvatarHeightCm } from './scene/vrAvatar';
 import {
+  backfillRelativeGlbUrls,
+  checkFurniture3DHealth,
   CustomCatalogItem,
   customItemsToVariantSpecs,
   listCustomCatalogItems,
@@ -127,6 +129,22 @@ export default function App() {
         if (cancelled) return;
         applyCustomCatalogItems(items);
         setCustomItemsError('');
+
+        // Silently upgrade legacy relative `/models/...glb` URLs to direct public HTTPS URLs
+        // when running with the Express backend so static hosts (GitHub Pages / Oculus) can load them directly.
+        const needsGlbBackfill = items.some(
+          (it) => it.spec?.modelId && (!it.spec.modelUrl || !/^https?:\/\//i.test(it.spec.modelUrl))
+        );
+        if (needsGlbBackfill) {
+          void checkFurniture3DHealth().then((health) => {
+            if (cancelled || !health.publicBaseUrl) return;
+            return backfillRelativeGlbUrls(items, health.publicBaseUrl).then((upgraded) => {
+              if (!cancelled && upgraded) {
+                applyCustomCatalogItems(upgraded);
+              }
+            });
+          });
+        }
       })
       .catch(() => {
         if (cancelled) return;

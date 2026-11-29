@@ -135,6 +135,7 @@ export interface Furniture3DHealthStatus {
   backend?: string;
   busy: boolean;
   hasToken?: boolean;
+  publicBaseUrl?: string;
   error?: string;
 }
 
@@ -655,6 +656,7 @@ export async function listCustomCatalogItems(): Promise<CustomCatalogItem[]> {
       if (parsed) items.push(parsed);
     });
     items.sort((a, b) => b.createdAt - a.createdAt);
+    learnPublicBaseUrlFromItems(items);
     return items;
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, COLLECTION_NAME);
@@ -835,32 +837,169 @@ async function recompressDataUrl(dataUrl: string, maxSide: number, quality: numb
   return renderContainedJpeg(img, maxSide, quality);
 }
 
-/**
- * Resolves the GLB download URL for a catalog variant.
- * Uses our server-side cached proxy (/api/furniture3d/models/{modelId}.glb) by default so
- * browsers and Oculus WebXR never hit mixed-content or CORS errors.
- */
-export function resolveGlbModelUrl(spec: { modelId?: string; modelUrl?: string }): string | null {
-  if (spec.modelId && MODEL_ID_REGEX.test(spec.modelId)) {
-    const publicApiBase =
-      typeof import.meta !== 'undefined' &&
-      import.meta.env &&
-      typeof import.meta.env.VITE_FURNITURE_3D_API_URL === 'string'
-        ? import.meta.env.VITE_FURNITURE_3D_API_URL.trim()
-        : '';
-    if (publicApiBase && spec.modelUrl) {
-      try {
-        return new URL(spec.modelUrl, publicApiBase).href;
-      } catch {
-        // Fallback to server proxy below
+let inferredPublicGlbBaseUrl: string | null = null;
+
+function normalizePublicBaseUrl(raw?: string | null): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    const cleanPath = parsed.pathname.endsWith('/') ? parsed.pathname : `${parsed.pathname}/`;
+    return `${parsed.origin}${cleanPath}`;
+  } catch {
+    return null;
+  }
+}
+
+function getBuildTimePublicApiBase(): string | null {
+  const raw =
+    typeof import.meta !== 'undefined' &&
+    import.meta.env &&
+    typeof import.meta.env.VITE_FURNITURE_3D_API_URL === 'string'
+      ? import.meta.env.VITE_FURNITURE_3D_API_URL
+      : '';
+  return normalizePublicBaseUrl(raw);
+}
+
+function learnPublicBaseUrlFromItems(items: CustomCatalogItem[]): void {
+  for (const item of items) {
+    const url = item.spec?.modelUrl;
+    if (!url || !/^https?:\/\//i.test(url)) continue;
+    try {
+      const parsed = new URL(url);
+      const markerIdx = parsed.pathname.lastIndexOf('/models/');
+      if (markerIdx >= 0) {
+        const prefix = parsed.pathname.slice(0, markerIdx + 1);
+        inferredPublicGlbBaseUrl = `${parsed.origin}${prefix}`;
+        return;
       }
+    } catch {
+      // ignore invalid URL
     }
-    return `/api/furniture3d/models/${encodeURIComponent(spec.modelId)}.glb`;
   }
-  if (spec.modelUrl && SAFE_MODEL_URL_REGEX.test(spec.modelUrl)) {
-    return spec.modelUrl;
+}
+
+export function isLikelyStaticHosting(): boolean {
+  if (typeof window === 'undefined') return false;
+  const host = window.location.hostname.toLowerCase();
+  return (
+    host.endsWith('.github.io') ||
+    host.endsWith('.pages.dev') ||
+    host.endsWith('.netlify.app') ||
+    host.endsWith('.vercel.app')
+  );
+}
+
+/**
+ * Returns an ordered list of candidate GLB URLs to try for a catalog variant.
+ * - On static hosts (e.g. GitHub Pages, where /api/* does not exist), prioritizes the direct
+ *   tokenless HTTPS model URL (Tailscale Funnel) so GLBs load without 404.
+ * - On Express-backed hosts (AI Studio / local dev), prioritizes the server-side cached proxy
+ *   and automatically falls back to direct HTTPS if needed.
+ */
+export function resolveGlbModelUrls(spec: { modelId?: string; modelUrl?: string }): string[] {
+  const candidates: string[] = [];
+  const pushUnique = (u: string | null | undefined) => {
+    if (u && !candidates.includes(u)) {
+      candidates.push(u);
+    }
+  };
+
+  const hasValidId = Boolean(spec.modelId && MODEL_ID_REGEX.test(spec.modelId));
+  const proxyUrl = hasValidId
+    ? `/api/furniture3d/models/${encodeURIComponent(spec.modelId!)}.glb`
+    : null;
+
+  const publicApiBase = getBuildTimePublicApiBase() ?? inferredPublicGlbBaseUrl;
+  let directUrl: string | null = null;
+
+  if (spec.modelUrl && /^https?:\/\//i.test(spec.modelUrl) && SAFE_MODEL_URL_REGEX.test(spec.modelUrl)) {
+    directUrl = spec.modelUrl;
+  } else if (publicApiBase && hasValidId) {
+    try {
+      const rel =
+        spec.modelUrl && spec.modelUrl.startsWith('/')
+          ? spec.modelUrl.replace(/^\/+/, '')
+          : `models/${encodeURIComponent(spec.modelId!)}.glb`;
+      directUrl = new URL(rel, publicApiBase).href;
+    } catch {
+      directUrl = null;
+    }
   }
-  return null;
+
+  if (isLikelyStaticHosting()) {
+    pushUnique(directUrl);
+    pushUnique(proxyUrl);
+  } else {
+    pushUnique(proxyUrl);
+    pushUnique(directUrl);
+  }
+
+  if (candidates.length === 0 && spec.modelUrl && SAFE_MODEL_URL_REGEX.test(spec.modelUrl)) {
+    pushUnique(spec.modelUrl);
+  }
+
+  return candidates;
+}
+
+export function resolveGlbModelUrl(spec: { modelId?: string; modelUrl?: string }): string | null {
+  return resolveGlbModelUrls(spec)[0] ?? null;
+}
+
+/**
+ * Upgrades legacy Firestore GLB items that stored relative `/models/...glb` URLs
+ * to their direct public HTTPS URL so static deployments (GitHub Pages / Oculus) can fetch them.
+ */
+export async function backfillRelativeGlbUrls(
+  items: CustomCatalogItem[],
+  publicBaseUrl: string
+): Promise<CustomCatalogItem[] | null> {
+  const normalizedBase = normalizePublicBaseUrl(publicBaseUrl);
+  if (!normalizedBase) return null;
+  inferredPublicGlbBaseUrl = normalizedBase;
+
+  let changed = false;
+  const nextItems = await Promise.all(
+    items.map(async (item) => {
+      const spec = item.spec;
+      if (!spec?.modelId || !MODEL_ID_REGEX.test(spec.modelId)) return item;
+      if (spec.modelUrl && /^https?:\/\//i.test(spec.modelUrl)) return item;
+
+      const rel =
+        spec.modelUrl && spec.modelUrl.startsWith('/')
+          ? spec.modelUrl.replace(/^\/+/, '')
+          : `models/${encodeURIComponent(spec.modelId)}.glb`;
+      let absUrl: string;
+      try {
+        absUrl = new URL(rel, normalizedBase).href;
+      } catch {
+        return item;
+      }
+      if (!SAFE_MODEL_URL_REGEX.test(absUrl) || absUrl.length > 290) {
+        return item;
+      }
+
+      const upgraded: CustomCatalogItem = {
+        ...item,
+        spec: {
+          ...spec,
+          modelUrl: absUrl,
+        },
+        updatedAt: Date.now(),
+      };
+      try {
+        await updateCustomCatalogItem(upgraded);
+        changed = true;
+        return upgraded;
+      } catch {
+        return item;
+      }
+    })
+  );
+
+  return changed ? nextItems : null;
 }
 
 /**
@@ -878,8 +1017,17 @@ export async function checkFurniture3DHealth(): Promise<Furniture3DHealthStatus>
         configured: false,
         ok: false,
         busy: false,
-        error: 'Не удалось проверить статус сервера Furniture 3D.',
+        error: isLikelyStaticHosting()
+          ? 'Статический хостинг (GitHub Pages): генерация GLB доступна из AI Studio, а готовые GLB загружаются напрямую по HTTPS.'
+          : 'Не удалось проверить статус сервера Furniture 3D.',
       };
+    }
+    const publicBaseUrl =
+      typeof data.publicBaseUrl === 'string'
+        ? normalizePublicBaseUrl(data.publicBaseUrl) ?? undefined
+        : undefined;
+    if (publicBaseUrl) {
+      inferredPublicGlbBaseUrl = publicBaseUrl;
     }
     return {
       configured: Boolean(data.configured),
@@ -889,6 +1037,7 @@ export async function checkFurniture3DHealth(): Promise<Furniture3DHealthStatus>
       backend: typeof data.backend === 'string' ? data.backend : undefined,
       busy: Boolean(data.busy),
       hasToken: typeof data.hasToken === 'boolean' ? data.hasToken : undefined,
+      publicBaseUrl,
       error: typeof data.error === 'string' ? data.error : undefined,
     };
   } catch {
