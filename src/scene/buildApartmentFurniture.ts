@@ -797,19 +797,20 @@ export function buildApartmentFurniture(
     const fridgeD = fridgeZ1 - fridgeZ0; // 0.57
     const fridgeH = 2.68;
 
+    const fridgeBaseX = APT.X4 + 0.03;
     const fridgeCarcass = new THREE.Mesh(new THREE.BoxGeometry(0.96, fridgeH, fridgeD - 0.02), lowerMat);
-    fridgeCarcass.position.set(7.82, fridgeH * 0.5, fridgeZ0 + (fridgeD - 0.02) * 0.5);
+    fridgeCarcass.position.set(fridgeBaseX + 0.47, fridgeH * 0.5, fridgeZ0 + (fridgeD - 0.02) * 0.5);
     fridgeCarcass.castShadow = true;
     fridgeCarcass.receiveShadow = true;
     fridgeItem.add(fridgeCarcass);
 
     // 60 cm integrated fridge upper/lower doors + 35 cm pantry column door
     const doorSpecs: Array<[number, number, number, number]> = [
-      [7.35, 7.93, 0.02, 0.92], // Freezer door
-      [7.35, 7.93, 0.93, 2.26], // Fridge door
-      [7.35, 7.93, 2.27, fridgeH], // Upper transom cabinet
-      [7.945, 8.29, 0.02, 2.26], // Tall pantry door
-      [7.945, 8.29, 2.27, fridgeH], // Upper pantry cabinet
+      [fridgeBaseX, fridgeBaseX + 0.58, 0.02, 0.92], // Freezer door
+      [fridgeBaseX, fridgeBaseX + 0.58, 0.93, 2.26], // Fridge door
+      [fridgeBaseX, fridgeBaseX + 0.58, 2.27, fridgeH], // Upper transom cabinet
+      [fridgeBaseX + 0.595, fridgeBaseX + 0.94, 0.02, 2.26], // Tall pantry door
+      [fridgeBaseX + 0.595, fridgeBaseX + 0.94, 2.27, fridgeH], // Upper pantry cabinet
     ];
     for (const [x0, x1, y0, y1] of doorSpecs) {
       const door = new THREE.Mesh(new THREE.BoxGeometry(x1 - x0, y1 - y0, 0.02), lowerMat);
@@ -819,7 +820,7 @@ export function buildApartmentFurniture(
     }
     // Recessed vertical black Gola handle strip
     const golaFridge = new THREE.Mesh(new THREE.BoxGeometry(0.012, 2.24, 0.016), mats.darkMetal);
-    golaFridge.position.set(7.937, 1.14, fridgeZ1 - 0.012);
+    golaFridge.position.set(fridgeBaseX + 0.587, 1.14, fridgeZ1 - 0.012);
     fridgeItem.add(golaFridge);
     g.add(fridgeItem);
 
@@ -1097,7 +1098,7 @@ export function buildApartmentFurniture(
     g.add(kitchenUpperItem);
 
     // C) Round Dining Table (Ø 0.86 m) + 4 Individually Editable Designer Chairs per PDF in Kitchen South-West bay
-    const tblX = 8.26;
+    const tblX = APT.X4 + 0.94;
     const tblZ = 6.18;
     const tblH = 0.75;
     const tblTopMat = style === 'graphite_stone' ? lightQuartzMat : mats.oakSill;
@@ -1151,7 +1152,7 @@ export function buildApartmentFurniture(
   diningPendantGroup.visible = false;
   {
     const pendantItem = markEditable(new THREE.Group(), 'dining_pendant', 'Подвесной светильник', 'xyz');
-    const px = 8.26;
+    const px = APT.X4 + 0.94;
     const pz = 6.18;
     const shadeY = 2.02;
     const cordLen = H - shadeY - 0.08;
@@ -1426,7 +1427,7 @@ export function buildApartmentFurniture(
 
     // North wall tall backlit mirror ("зеркало" 800 mm)
     const entryMirrorItem = markEditable(new THREE.Group(), 'entry_mirror', 'Зеркало с подсветкой', 'xyz');
-    const mirrorX = 7.36;
+    const mirrorX = APT.X_HALL_W + 1.39;
     const mirrorZ = APT.Z0 + 0.02;
     const mirBack = new THREE.Mesh(new THREE.BoxGeometry(0.76, 1.88, 0.014), mats.emissiveWarmLed);
     mirBack.position.set(mirrorX, 1.38, mirrorZ);
@@ -1483,13 +1484,14 @@ export function buildApartmentFurniture(
 
     // Kitchen South window sheer tulle + framed side drapes (stops clean before East kitchen cabinets)
     const kitCurtainsItem = markEditable(new THREE.Group(), 'curtains_kitchen', 'Шторы на кухне', 'xyz');
-    const kitSpan = 9.40 - APT.X4 - 0.06;
+    const kitRightX = APT.X7 - 0.68;
+    const kitSpan = kitRightX - APT.X4 - 0.06;
     const kitSheer = makePleatedCurtain(kitSpan, curH, 14, 0.035, sheerCurtainMat);
-    kitSheer.position.set((APT.X4 + 9.40) * 0.5, curY, southZ + 0.025);
+    kitSheer.position.set((APT.X4 + kitRightX) * 0.5, curY, southZ + 0.025);
     const kitDrapeL = makePleatedCurtain(0.44, curH, 6, 0.055, drapeCurtainMat);
     kitDrapeL.position.set(APT.X4 + 0.26, curY, southZ - 0.025);
     const kitDrapeR = makePleatedCurtain(0.32, curH, 5, 0.055, drapeCurtainMat);
-    kitDrapeR.position.set(9.26, curY, southZ - 0.025);
+    kitDrapeR.position.set(kitRightX - 0.14, curY, southZ - 0.025);
     kitCurtainsItem.add(kitSheer, kitDrapeL, kitDrapeR);
     southCurtainsGroup.add(kitCurtainsItem);
   }

@@ -106,6 +106,7 @@ interface BathroomViewportProps {
   applyCameraRef?: MutableRefObject<
     ((cam: PersistedCameraState, targetWalkMode: boolean) => void) | null
   >;
+  restoreCameraOnceRef?: MutableRefObject<PersistedCameraState | null>;
   getSpawnPoseRef?: MutableRefObject<
     ((type: EditableObjectType, shape?: VariantShapeSpec) => SpawnPose) | null
   >;
@@ -237,6 +238,7 @@ export function BathroomViewport({
   onResetObject,
   captureCameraRef,
   applyCameraRef,
+  restoreCameraOnceRef,
   getSpawnPoseRef,
   focusPlacedObjectRef,
   vrPanoMode,
@@ -754,7 +756,12 @@ export function BathroomViewport({
     bathroom.scene.environment = envTarget.texture;
     pmremGenerator.dispose();
 
-    const savedCam: PersistedCameraState = customApartment ? {} : loadPersistedCameraState();
+    const oneShotCam = restoreCameraOnceRef?.current ?? null;
+    if (restoreCameraOnceRef) {
+      restoreCameraOnceRef.current = null;
+    }
+    const savedCam: PersistedCameraState =
+      oneShotCam ?? (customApartment ? {} : loadPersistedCameraState());
     const initialPreset = getPresetById(activePresetRef.current);
     const startFov = savedCam.orbit?.fov ?? initialPreset.fov;
     const startPos = savedCam.orbit?.position ?? initialPreset.position;

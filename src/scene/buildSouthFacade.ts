@@ -750,7 +750,7 @@ export function buildSouthFacade(
   const BAY_BALC_X1 = APT.BALC_DOOR_X1 + 0.26; // 6.38 (3.06 m wide balcony bay)
   const BAY_KIT_X0 = APT.WIN_KIT_X0 - 0.3; // 7.67
   const BAY_KIT_X1 = APT.WIN_KIT_X1 + 0.35; // 9.62
-  const FACADE_X0 = -ET; // -0.36
+  const FACADE_X0 = APT.X0 - ET; // -0.38
   const FACADE_X1 = APT.X7 + ET; // 10.44
   const PROUD_D = 0.065; // Proud white pilasters step forward 6.5 cm (casts real shadow!)
   const CLAD_D = 0.012; // Flush plaster cladding on recessed colored bays
@@ -862,7 +862,7 @@ export function buildSouthFacade(
     APT.WIN_LIV_X1 + 0.02,
     APT.WIN_SILL_Y - 0.03,
     APT.WIN_SILL_Y + 0.008,
-    Z_OUT - 0.12,
+    Z_OUT - 0.16,
     Z_OUT + 0.06,
     corniceCreamMat
   );
@@ -902,7 +902,7 @@ export function buildSouthFacade(
     APT.WIN_KIT_X1 + 0.02,
     APT.WIN_SILL_Y - 0.024,
     APT.WIN_SILL_Y + 0.008,
-    Z_OUT - 0.12,
+    Z_OUT - 0.16,
     Z_OUT + 0.05,
     zincFlashingMat
   );

@@ -28,6 +28,13 @@ import {
   ViewMode,
 } from './scene/dimensions';
 import {
+  applyDemoMeasurements,
+  DEFAULT_DEMO_MEASUREMENTS,
+  DemoMeasurementKey,
+  DemoMeasurements,
+  getDemoMeasurementsSignature,
+} from './scene/demoMeasurements';
+import {
   generatePlacedObjectId,
   isPlacedObjectId,
   ObjectEditsMap,
@@ -83,14 +90,19 @@ import {
 export default function App() {
   const [bootData] = useState(() => {
     const demoState = loadPersistedAppState();
+    const appliedDemoMeasurements = applyDemoMeasurements(demoState.demoMeasurements);
     const localRaw = readLocalCustomApartments();
     const localApts = localRaw.map((apt) => stripLeakedDemoEdits(apt, demoState.objectEdits).project);
     const savedId = getShareIdFromUrl() ? DEMO_APARTMENT_ID : loadActiveApartmentId();
     const activeApt =
       savedId === DEMO_APARTMENT_ID ? null : localApts.find((a) => a.id === savedId) ?? null;
     const activeId = activeApt ? activeApt.id : DEMO_APARTMENT_ID;
-    return { demoState, localApts, activeApt, activeId };
+    return { demoState, appliedDemoMeasurements, localApts, activeApt, activeId };
   });
+
+  const [demoMeasurements, setDemoMeasurements] = useState<DemoMeasurements>(
+    bootData.appliedDemoMeasurements
+  );
 
   // Multi-apartment project state: Demo ('demo') is always preserved intact and strictly isolated
   const [customApartments, setCustomApartments] = useState<CustomApartmentProject[]>(
@@ -131,14 +143,16 @@ export default function App() {
   // Geometry-only key so WebGL scene rebuilds on apartment switch or floorplan edits,
   // but NEVER tears down on finish/lighting/furniture changes.
   const viewportKey = useMemo(() => {
-    if (!activeApartment) return DEMO_APARTMENT_ID;
+    if (!activeApartment) {
+      return `${DEMO_APARTMENT_ID}_${getDemoMeasurementsSignature(demoMeasurements)}`;
+    }
     const geomSig = `${activeApartment.ceilingHeightM}|${activeApartment.rooms
       .map((r) => `${r.id}:${r.name}:${r.kind}:${r.floorKind ?? ''}:${r.x},${r.z},${r.width},${r.depth}`)
       .join(';')}|${activeApartment.openings
       .map((o) => `${o.id}:${o.roomId}:${o.wall}:${o.kind}:${o.offsetM},${o.widthM},${o.heightM ?? ''},${o.sillM ?? ''}`)
       .join(';')}`;
     return `${activeApartment.id}_${geomSig}`;
-  }, [activeApartment]);
+  }, [activeApartment, demoMeasurements]);
 
   const bootDs = bootData.activeApt
     ? bootData.activeApt.designState ?? DEFAULT_APARTMENT_DESIGN_STATE
@@ -206,6 +220,7 @@ export default function App() {
   const applyCameraRef = useRef<
     ((cam: PersistedCameraState, targetWalkMode: boolean) => void) | null
   >(null);
+  const restoreCameraOnceRef = useRef<PersistedCameraState | null>(null);
   const vrActionsRef = useRef<VrViewportActions | null>(null);
 
   const [shareState, setShareState] = useState<SharePanelState>({
@@ -447,6 +462,45 @@ export default function App() {
     [applyProjectState]
   );
 
+  const handleUpdateDemoMeasurement = useCallback(
+    (key: DemoMeasurementKey, valueM: number) => {
+      const liveCam = captureCameraRef.current?.();
+      if (liveCam) {
+        restoreCameraOnceRef.current = liveCam;
+        savePersistedCameraState(liveCam);
+      }
+      setDemoMeasurements((prev) => {
+        const applied = applyDemoMeasurements({ ...prev, [key]: valueM });
+        return applied;
+      });
+    },
+    []
+  );
+
+  const handleResetDemoMeasurements = useCallback(() => {
+    const liveCam = captureCameraRef.current?.();
+    if (liveCam) {
+      restoreCameraOnceRef.current = liveCam;
+      savePersistedCameraState(liveCam);
+    }
+    const applied = applyDemoMeasurements(DEFAULT_DEMO_MEASUREMENTS);
+    setDemoMeasurements(applied);
+  }, []);
+
+  const handleQuickUpdateCustomApartment = useCallback(
+    (nextProject: CustomApartmentProject) => {
+      const liveCam = captureCameraRef.current?.();
+      if (liveCam) {
+        restoreCameraOnceRef.current = liveCam;
+      }
+      setCustomApartments((prev) =>
+        prev.map((a) => (a.id === nextProject.id ? nextProject : a))
+      );
+      void saveCustomApartment(nextProject);
+    },
+    []
+  );
+
   const handleDeleteApartment = useCallback(
     async (apartmentId: string) => {
       await deleteCustomApartment(apartmentId);
@@ -607,6 +661,7 @@ export default function App() {
       objectEdits,
       avatarVisible,
       avatarHeightCm,
+      demoMeasurements,
     });
   }, [
     activeApartment,
@@ -626,6 +681,7 @@ export default function App() {
     objectEdits,
     avatarVisible,
     avatarHeightCm,
+    demoMeasurements,
   ]);
 
   // Auto-save custom plan finishes, lighting & placed furniture ONLY when stateOwnerId matches activeApartment
@@ -1172,6 +1228,7 @@ export default function App() {
         onResetObject={handleResetObject}
         captureCameraRef={captureCameraRef}
         applyCameraRef={applyCameraRef}
+        restoreCameraOnceRef={restoreCameraOnceRef}
         getSpawnPoseRef={getSpawnPoseRef}
         focusPlacedObjectRef={focusPlacedObjectRef}
         vrPanoMode={vrPanoMode}
@@ -1195,6 +1252,10 @@ export default function App() {
         onSelectApartment={handleSelectApartment}
         onCreateApartment={handleOpenCreateApartment}
         onEditApartment={handleOpenEditApartment}
+        demoMeasurements={demoMeasurements}
+        onUpdateDemoMeasurement={handleUpdateDemoMeasurement}
+        onResetDemoMeasurements={handleResetDemoMeasurements}
+        onQuickUpdateCustomApartment={handleQuickUpdateCustomApartment}
         cameraPresets={activeCameraPresets}
         vrViewpoints={activeVrViewpoints}
         activePreset={activePreset}

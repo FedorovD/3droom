@@ -205,8 +205,8 @@ export function buildWallFinishSystem(
   accentBedroomGroup.name = 'AccentWallBedroomPanels';
   accentBedroomGroup.visible = false;
 
-  // Living Room West TV Wall (X = APT.X2, Z = BED_DOOR_Z1 .. Z2 - 0.14 stopping flush at SW riser box)
-  const livTvAccentEndZ = APT.Z2 - 0.14;
+  // Living Room West TV Wall (X = APT.X2, Z = BED_DOOR_Z1 .. Z2 - LIV_RISER_D stopping flush at SW riser box)
+  const livTvAccentEndZ = APT.Z2 - APT.LIV_RISER_D;
   const livTvAccentLen = livTvAccentEndZ - APT.BED_DOOR_Z1;
   const livTvAccent = new THREE.Mesh(
     new THREE.PlaneGeometry(livTvAccentLen, H),
@@ -224,7 +224,7 @@ export function buildWallFinishSystem(
     accentWallMat
   );
   bedHeadAccent.rotation.y = Math.PI;
-  bedHeadAccent.position.set(APT.BED_CLOSET_W * 0.5, H * 0.5, closetNorthZ - 0.0025);
+  bedHeadAccent.position.set((APT.X0 + APT.BED_CLOSET_X1) * 0.5, H * 0.5, closetNorthZ - 0.0025);
   bedHeadAccent.receiveShadow = true;
   accentBedroomGroup.add(bedHeadAccent);
 

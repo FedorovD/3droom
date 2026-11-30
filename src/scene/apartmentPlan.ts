@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { CameraPreset, CameraPresetId, FloorFinishId, LightingMode } from './dimensions';
+import { APT, CameraPreset, CameraPresetId, FloorFinishId, LightingMode } from './dimensions';
 import { DesignConfig, DEFAULT_DESIGN_CONFIG } from './designCatalog';
 import { ObjectEditsMap } from './editableObjects';
 import {
@@ -587,13 +587,13 @@ export function createCustomNavigationAdapter(
 /** Exact navigation adapter for the built-in Demo apartment (zero change to existing behavior) */
 export const DEMO_NAVIGATION_ADAPTER: SceneNavigationAdapter = {
   bounds: {
-    minX: 0,
-    maxX: 10.08,
-    minZ: -0.325,
+    minX: APT.X0,
+    maxX: APT.X7,
+    minZ: APT.Z0,
     maxZ: 8.56,
-    width: 10.08,
-    depth: 8.885,
-    centerX: 5.04,
+    width: APT.X7 - APT.X0,
+    depth: 8.56 - APT.Z0,
+    centerX: (APT.X0 + APT.X7) * 0.5,
     centerZ: 3.7,
     totalAreaM2: 55.2,
   },
@@ -607,6 +607,22 @@ export const DEMO_NAVIGATION_ADAPTER: SceneNavigationAdapter = {
   getInitialWalkPose: (cameraPos, cameraTarget, activePresetId) =>
     getDemoInitialWalkPose(cameraPos, cameraTarget, activePresetId as CameraPresetId),
 };
+
+export function syncDemoNavigationBounds(totalAreaM2?: number): void {
+  const maxZ = roundPlanMeters(APT.Z2 + APT.EXT_T + APT.BALC_DEPTH);
+  DEMO_NAVIGATION_ADAPTER.bounds.minX = roundPlanMeters(APT.X0);
+  DEMO_NAVIGATION_ADAPTER.bounds.maxX = roundPlanMeters(APT.X7);
+  DEMO_NAVIGATION_ADAPTER.bounds.minZ = roundPlanMeters(APT.Z0);
+  DEMO_NAVIGATION_ADAPTER.bounds.maxZ = maxZ;
+  DEMO_NAVIGATION_ADAPTER.bounds.width = roundPlanMeters(APT.X7 - APT.X0);
+  DEMO_NAVIGATION_ADAPTER.bounds.depth = roundPlanMeters(maxZ - APT.Z0);
+  DEMO_NAVIGATION_ADAPTER.bounds.centerX = roundPlanMeters((APT.X0 + APT.X7) * 0.5);
+  DEMO_NAVIGATION_ADAPTER.bounds.centerZ = roundPlanMeters((APT.Z0 + APT.Z2) * 0.5);
+  if (typeof totalAreaM2 === 'number' && Number.isFinite(totalAreaM2)) {
+    DEMO_NAVIGATION_ADAPTER.bounds.totalAreaM2 = Number(totalAreaM2.toFixed(1));
+  }
+  DEMO_NAVIGATION_ADAPTER.ceilingHeightM = APT.H;
+}
 
 export function findVrViewpointInList(
   viewpoints: ApartmentVrViewpoint[],

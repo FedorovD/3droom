@@ -121,14 +121,38 @@ export function buildBathroomScene(
   scene.add(root);
 
   // =========================================================================
-  // BATHROOM FLOOR: Terrazzo Porcelain Tiles (60 x 60 cm grid) + Linear Shower Drain
+  // BATHROOM FLOOR: Terrazzo Porcelain Tiles (60 x 60 cm grid) + Doorway Threshold Extension
+  //   Per site photo: terrazzo floor tile continues all the way through the 12 cm doorway opening
+  //   right up to the outer hallway wall face (local Z = ROOM.D + ROOM.WALL_T = world APT.X5),
+  //   with a tile joint ~6 cm inside the bathroom doorway edge (~18 cm strip from hallway seam).
   // =========================================================================
+  const floorTileUvOffsetZ = 0.22; // Places 60 cm tile seam at local Z = 1.58 (6 cm inside ROOM.D = 1.64, 18 cm from outer seam 1.76)
   const floorGeo = new THREE.BoxGeometry(ROOM.W, 0.04, ROOM.D);
-  applyWorldBoxUVs(floorGeo, ROOM.W * 0.5, -0.02, ROOM.D * 0.5, 1.2, 1.2);
+  applyWorldBoxUVs(floorGeo, ROOM.W * 0.5, -0.02, ROOM.D * 0.5 + floorTileUvOffsetZ, 1.2, 1.2);
   const floorMesh = new THREE.Mesh(floorGeo, mats.terrazzoFloor);
   floorMesh.position.set(ROOM.W * 0.5, -0.02, ROOM.D * 0.5);
   floorMesh.receiveShadow = true;
   root.add(floorMesh);
+
+  // Seamless terrazzo floor continuation inside the bathroom doorway opening (flush with outer hallway wall face)
+  const doorTileW = ROOM.DOOR_X1 - ROOM.DOOR_X0 + 0.02;
+  const doorTileD = ROOM.WALL_T;
+  const doorTileCx = (ROOM.DOOR_X0 + ROOM.DOOR_X1) * 0.5;
+  const doorTileCz = ROOM.D + doorTileD * 0.5;
+  const doorFloorGeo = new THREE.BoxGeometry(doorTileW, 0.04, doorTileD);
+  applyWorldBoxUVs(doorFloorGeo, doorTileCx, -0.02, doorTileCz + floorTileUvOffsetZ, 1.2, 1.2);
+  const doorFloorMesh = new THREE.Mesh(doorFloorGeo, mats.terrazzoFloor);
+  doorFloorMesh.position.set(doorTileCx, -0.02, doorTileCz);
+  doorFloorMesh.receiveShadow = true;
+  root.add(doorFloorMesh);
+
+  // Crisp 2.5 mm floor expansion joint right at the hallway-side edge of the doorway (world X = APT.X5)
+  const doorJoint = new THREE.Mesh(
+    new THREE.BoxGeometry(ROOM.DOOR_X1 - ROOM.DOOR_X0, 0.0015, 0.0025),
+    mats.darkMetal
+  );
+  doorJoint.position.set(doorTileCx, 0.0008, ROOM.D + ROOM.WALL_T - 0.001);
+  root.add(doorJoint);
 
   // Subtle terrazzo shower-zone perimeter metal trim line (Photo 5)
   const trimLine = new THREE.Mesh(

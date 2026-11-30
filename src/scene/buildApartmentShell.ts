@@ -129,7 +129,8 @@ function createWindowAssembly(
   height: number,
   depth: number,
   mats: MaterialLibrary,
-  panes = 2
+  panes = 2,
+  recessFrac = 0.72
 ): THREE.Group {
   const g = new THREE.Group();
   const frameT = 0.055;
@@ -173,12 +174,14 @@ function createWindowAssembly(
     g.add(mullion);
   }
 
-  // Interior solid brushed-oak wooden windowsill (36 mm thick slab with rounded front bullnose edge)
+  // Interior solid brushed-oak wooden windowsill (36 mm thick slab spanning full deep reveal + 4.5 cm bullnose overhang)
   const sillW = width + 0.09; // Classic 4.5 cm side ears tucked cleanly into plaster reveals
   const sillH = 0.036;
-  const sillD = depth * 0.72; // Projects ~4.5 cm proud into the room past inner wall face
+  const sillFrontZ = -depth * recessFrac - 0.045; // Projects 4.5 cm proud into the room past inner wall face
+  const sillBackZ = -0.015; // Tucked cleanly beneath the recessed PVC window frame
+  const sillD = sillBackZ - sillFrontZ;
   const sillY = -height * 0.5 - sillH * 0.5 + 0.002;
-  const sillZ = -depth * 0.21;
+  const sillZ = (sillFrontZ + sillBackZ) * 0.5;
   const noseR = sillH * 0.5;
   const bodyD = sillD - noseR;
 
@@ -991,7 +994,8 @@ function createDetailedDimSegment(
 }
 
 function fmtCm(meters: number): string {
-  return `${Math.round(meters * 100)} см`;
+  const cm = Math.round(meters * 1000) / 10;
+  return `${Number.isInteger(cm) ? cm : cm.toFixed(1)} см`;
 }
 
 function buildApartmentDimensions(): {
@@ -1026,9 +1030,9 @@ function buildApartmentDimensions(): {
   }> = [
     { pos: [(APT.X6 + APT.X7) * 0.5, 1.4, (APT.Z1 + APT.Z_BATH_S) * 0.5], title: '1. Санузел', area: '4.5 м²', accent: true },
     { pos: [(APT.X_HALL_W + APT.X_VEST_E) * 0.5, 1.4, (APT.Z0 + APT.Z_ARCH_N) * 0.5], title: '2. Прихожая', area: '3.9 м²' },
-    { pos: [(APT.X4 + APT.X7) * 0.5, 1.4, (APT.Z_KIT_N + APT.Z2) * 0.5], title: '3. Кухня', area: '7.8 м²' },
-    { pos: [(APT.X2 + APT.X3) * 0.5, 1.4, (APT.Z1 + APT.Z2) * 0.5], title: '4. Гостиная', area: '20.8 м²' },
-    { pos: [APT.X1 * 0.5, 1.4, APT.Z1 + 2.0], title: '5. Спальня', area: '18.2 м²' },
+    { pos: [(APT.X4 + APT.X7) * 0.5, 1.4, (APT.Z_KIT_N + APT.Z2) * 0.5], title: '3. Кухня', area: '8.0 м²' },
+    { pos: [(APT.X2 + APT.X3) * 0.5, 1.4, (APT.Z1 + APT.Z2) * 0.5], title: '4. Гостиная', area: '21.4 м²' },
+    { pos: [(APT.X0 + APT.X1) * 0.5, 1.4, APT.Z1 + 2.0], title: '5. Спальня', area: '18.3 м²' },
   ];
 
   for (const r of rooms) {
@@ -1037,13 +1041,13 @@ function buildApartmentDimensions(): {
     basicGroup.add(sp);
   }
 
-  // Total South width (10.08 m)
+  // Total South width (10.10 m)
   basicGroup.add(
     createDimSegment(
       new THREE.Vector3(APT.X0, 0.06, APT.Z2 + APT.EXT_T + 1.45),
       new THREE.Vector3(APT.X7, 0.06, APT.Z2 + APT.EXT_T + 1.45),
       new THREE.Vector3(0, 0, 1),
-      '1008 см',
+      fmtCm(APT.X7 - APT.X0),
       lineMat
     )
   );
@@ -1051,21 +1055,21 @@ function buildApartmentDimensions(): {
   // Main body depth (5.50 m = 3900 + 100 + 1500)
   basicGroup.add(
     createDimSegment(
-      new THREE.Vector3(-APT.EXT_T - 0.55, 0.06, APT.Z1),
-      new THREE.Vector3(-APT.EXT_T - 0.55, 0.06, APT.Z2),
+      new THREE.Vector3(APT.X0 - APT.EXT_T - 0.55, 0.06, APT.Z1),
+      new THREE.Vector3(APT.X0 - APT.EXT_T - 0.55, 0.06, APT.Z2),
       new THREE.Vector3(1, 0, 0),
       '550 см',
       lineMat
     )
   );
 
-  // East wall Kitchen + Bathroom segments (276 см + 260 см)
+  // East wall Kitchen + Bathroom segments
   basicGroup.add(
     createDimSegment(
       new THREE.Vector3(APT.X7 + APT.EXT_T + 0.5, 0.06, APT.Z1),
       new THREE.Vector3(APT.X7 + APT.EXT_T + 0.5, 0.06, APT.Z_BATH_S),
       new THREE.Vector3(1, 0, 0),
-      '276 см',
+      fmtCm(APT.Z_BATH_S - APT.Z1),
       lineMat
     )
   );
@@ -1074,18 +1078,18 @@ function buildApartmentDimensions(): {
       new THREE.Vector3(APT.X7 + APT.EXT_T + 0.5, 0.06, APT.Z_KIT_N),
       new THREE.Vector3(APT.X7 + APT.EXT_T + 0.5, 0.06, APT.Z2),
       new THREE.Vector3(1, 0, 0),
-      '260 см',
+      fmtCm(APT.Z2 - APT.Z_KIT_N),
       lineMat
     )
   );
 
-  // Room widths along North side (Bedroom 330 см, Vestibule 261 x 148 см)
+  // Room widths along North side (Bedroom 332 см, Vestibule 261 x 148 см)
   basicGroup.add(
     createDimSegment(
       new THREE.Vector3(APT.X0, 0.06, APT.Z_ARCH_N - 0.48),
       new THREE.Vector3(APT.X1, 0.06, APT.Z_ARCH_N - 0.48),
       new THREE.Vector3(0, 0, 1),
-      '330 см',
+      fmtCm(APT.X1 - APT.X0),
       lineMat
     )
   );
@@ -1094,7 +1098,7 @@ function buildApartmentDimensions(): {
       new THREE.Vector3(APT.X_HALL_W, 0.06, APT.Z0 - APT.VEST_T - 0.45),
       new THREE.Vector3(APT.X_VEST_E, 0.06, APT.Z0 - APT.VEST_T - 0.45),
       new THREE.Vector3(0, 0, 1),
-      '261 см',
+      fmtCm(APT.X_VEST_E - APT.X_HALL_W),
       lineMat
     )
   );
@@ -1103,7 +1107,7 @@ function buildApartmentDimensions(): {
       new THREE.Vector3(APT.X_HALL_W - APT.VEST_T - 0.45, 0.06, APT.Z0),
       new THREE.Vector3(APT.X_HALL_W - APT.VEST_T - 0.45, 0.06, APT.Z_ARCH_N),
       new THREE.Vector3(1, 0, 0),
-      '148 см',
+      fmtCm(APT.Z_ARCH_N - APT.Z0),
       lineMat
     )
   );
@@ -1226,17 +1230,17 @@ function buildApartmentDimensions(): {
   addZ(closetSouthFace, APT.Z2, APT.X0 + 0.14, 'wall'); // 150 см Closet West inner wall
 
   // Bedroom interior North wall + clear depth + partition wall chain (Bedroom doorway)
-  addX(APT.X0, APT.X1, APT.Z1 + 0.14, 'wall'); // 330 см Bedroom North inner wall
+  addX(APT.X0, APT.X1, APT.Z1 + 0.14, 'wall'); // 332 см Bedroom North inner wall
   addZ(APT.Z1, closetNorthFace, APT.X0 + 1.45, 'wall'); // 390 см Bedroom clear depth to closet
   addZ(APT.Z1, APT.BED_DOOR_Z0, APT.X1 - 0.14, 'door'); // 75 см North corner -> Bedroom door
-  addZ(APT.BED_DOOR_Z0, APT.BED_DOOR_Z1, APT.X1 - 0.14, 'door', 'проём 85'); // 85 см Bedroom door
-  addZ(APT.BED_DOOR_Z1, closetNorthFace, APT.X1 - 0.14, 'wall'); // 230 см Door -> Closet line
+  addZ(APT.BED_DOOR_Z0, APT.BED_DOOR_Z1, APT.X1 - 0.14, 'door', 'коробка 90'); // 90 см Bedroom door frame
+  addZ(APT.BED_DOOR_Z1, closetNorthFace, APT.X1 - 0.14, 'wall'); // 225 см Door -> Closet line
   addZ(closetSouthFace, APT.Z2, APT.X1 - 0.14, 'wall'); // 150 см Closet East inner wall
 
   // Walk-in closet partition, passage opening, and South radiator niche chain
-  addX(APT.X0, APT.BED_CLOSET_W, closetNorthFace - 0.14, 'wall'); // 243 см Closet partition
-  addX(APT.BED_CLOSET_W, APT.X1, APT.BED_CLOSET_Z, 'door', 'проход 87'); // 87 см Closet passage
-  addX(APT.X0, 1.26, APT.Z2 - 0.14, 'wall'); // 126 см South wall left of radiator niche
+  addX(APT.X0, APT.BED_CLOSET_X1, closetNorthFace - 0.14, 'wall'); // 245 см Closet partition
+  addX(APT.BED_CLOSET_X1, APT.X1, APT.BED_CLOSET_Z, 'door', 'проход 87'); // 87 см Closet passage
+  addX(APT.X0, 1.26, APT.Z2 - 0.14, 'wall'); // 128 см South wall left of radiator niche
   addX(1.26, 2.31, APT.Z2 - 0.14, 'window', 'ниша 105'); // 105 см Radiator niche width
   addX(2.31, APT.X1, APT.Z2 - 0.14, 'wall'); // 99 см South wall right of radiator niche
 
@@ -1255,13 +1259,19 @@ function buildApartmentDimensions(): {
   addZ(APT.Z1, APT.Z2, APT.X2 + 0.85, 'wall'); // 550 см Living Room clear depth
 
   // West partition (Living Room side of Bedroom door)
-  addZ(APT.Z1, APT.BED_DOOR_Z0, APT.X2 + 0.14, 'door'); // 75 см
-  addZ(APT.BED_DOOR_Z1, APT.Z2, APT.X2 + 0.14, 'wall'); // 390 см Door -> South wall
+  addZ(APT.Z1, APT.BED_DOOR_Z0, APT.X2 + 0.14, 'door'); // 66 см
+  addZ(APT.BED_DOOR_Z1, APT.Z2 - APT.LIV_RISER_D, APT.X2 + 0.14, 'wall'); // 380 см Door frame -> SW pipe riser box
 
   // South exterior wall: Window + Pilaster + Balcony Door + Piers chain
-  addX(APT.X2, APT.WIN_LIV_X0, APT.Z2 - 0.14, 'window'); // 18 см West pier -> Window
-  addX(APT.WIN_LIV_X0, APT.WIN_LIV_X1, APT.Z2 - 0.14, 'window', 'окно 112'); // 112 см Living window
-  addX(APT.WIN_LIV_X1, APT.BALC_DOOR_X0, APT.Z2 - 0.14, 'window'); // 30 см Pilaster pier
+  addX(APT.X2, APT.WIN_LIV_X0, APT.Z2 - 0.14, 'window'); // SW riser box + pier -> Window
+  addX(
+    APT.WIN_LIV_X0,
+    APT.WIN_LIV_X1,
+    APT.Z2 - 0.14,
+    'window',
+    `окно ${Math.round((APT.WIN_LIV_X1 - APT.WIN_LIV_X0) * 100)}`
+  ); // Living window
+  addX(APT.WIN_LIV_X1, APT.BALC_DOOR_X0, APT.Z2 - 0.14, 'window'); // Pilaster pier
   addX(APT.BALC_DOOR_X0, APT.BALC_DOOR_X1, APT.Z2 - 0.14, 'door', 'балк. 110'); // 110 см Balcony block
   addX(APT.BALC_DOOR_X1, APT.X3, APT.Z2 - 0.14, 'window'); // 108 см Right pier -> Kitchen wall
 
@@ -1273,8 +1283,14 @@ function buildApartmentDimensions(): {
     'door',
     `проход ${Math.round((APT.Z_HALL_CLOSET_N - APT.Z1) * 100)}`
   ); // 148 см Open corridor span
-  addZ(APT.Z_HALL_CLOSET_N, APT.Z_KIT_PORTAL_N, APT.X3 - 0.14, 'wall'); // 162 см Niches outer side wall
-  addZ(APT.Z_KIT_PORTAL_N, APT.Z_KIT_PORTAL_S, APT.X3 - 0.14, 'door', 'портал 208'); // 208 см Archway
+  addZ(APT.Z_HALL_CLOSET_N, APT.Z_KIT_PORTAL_N, APT.X3 - 0.14, 'wall'); // 167 см Niches outer side wall
+  addZ(
+    APT.Z_KIT_PORTAL_N,
+    APT.Z_KIT_PORTAL_S,
+    APT.X3 - 0.14,
+    'door',
+    `портал ${Math.round((APT.Z_KIT_PORTAL_S - APT.Z_KIT_PORTAL_N) * 100)}`
+  ); // Archway
   addZ(APT.Z_KIT_PORTAL_S, APT.Z2, APT.X3 - 0.14, 'wall'); // 32 см South stub pier
 
   // Balcony exterior depth & clear width
@@ -1285,28 +1301,36 @@ function buildApartmentDimensions(): {
   addY(APT.WIN_LIV_X0, APT.Z2 - 0.08, APT.WIN_SILL_Y, APT.WIN_TOP_Y, tickZ.clone().negate(), 'window', winHLabel);
   addY(APT.X2 + 0.08, APT.Z1 + 0.08, 0, APT.H, tickX, 'wall', ceilHLabel);
 
-  // --- 3. ПРИХОЖАЯ И КОРИДОР (Room 2: X = 5.90..8.51, Z = -0.325..1.15 + Corridor) ---
-  addX(APT.X_HALL_W, APT.X_VEST_E, APT.Z0 + 0.14, 'wall'); // 261 см Vestibule North wall
-  addZ(APT.Z0, APT.Z_ARCH_N, APT.X_HALL_W + 0.14, 'wall'); // 148 см Vestibule West wall
+  // --- 3. ПРИХОЖАЯ И КОРИДОР (Room 2: X = 5.97..8.51, Z = -0.325..1.125 + Corridor) ---
+  addX(APT.X_HALL_W, APT.X_VEST_E, APT.Z0 + 0.14, 'wall'); // 254 см Vestibule North wall
+  addZ(APT.Z0, APT.Z_ARCH_N, APT.X_HALL_W + 0.14, 'wall'); // 145 см Vestibule West wall
 
-  // Vestibule South wall chain (117.5 + 90 archway + 53.5) + 40 см archway wall depth
-  addX(APT.X_HALL_W, APT.X_ARCH_L, APT.Z_ARCH_N - 0.14, 'wall'); // 118 см Left pier
-  addX(APT.X_ARCH_L, APT.X_ARCH_R, APT.Z_ARCH_N - 0.14, 'door', 'арка 90'); // 90 см Archway opening
-  addX(APT.X_ARCH_R, APT.X_VEST_E, APT.Z_ARCH_N - 0.14, 'wall'); // 54 см Right pier
-  addZ(APT.Z_ARCH_N, APT.Z1, APT.X_ARCH_L + 0.08, 'wall'); // 40 см Archway wall thickness
+  // Vestibule South wall chain (111 + 100 archway + 43) + 42.5 см archway wall depth + 28 см Living-side stub
+  addX(APT.X_HALL_W, APT.X_ARCH_L, APT.Z_ARCH_N - 0.14, 'wall'); // 111 см Left pier
+  addX(APT.X_ARCH_L, APT.X_ARCH_R, APT.Z_ARCH_N - 0.14, 'door', 'арка 100'); // 100 см Archway opening
+  addX(APT.X_ARCH_R, APT.X_VEST_E, APT.Z_ARCH_N - 0.14, 'wall'); // 43 см Right pier
+  addX(APT.X_ARCH_R, APT.X5, APT.Z1 + 0.14, 'wall'); // 28 см Living-side stub to bathroom wall
+  addZ(APT.Z_ARCH_N, APT.Z1, APT.X_ARCH_L + 0.08, 'wall', '42.5 см'); // 42.5 см Archway wall thickness
 
-  // Vestibule East wall chain (23.8 + 100 entry door + 23.7)
-  addZ(APT.Z0, APT.ENTRY_DOOR_Z0, APT.X_VEST_E - 0.14, 'door'); // 24 см North door pier
-  addZ(APT.ENTRY_DOOR_Z0, APT.ENTRY_DOOR_Z1, APT.X_VEST_E - 0.14, 'door', 'вход 100'); // 100 см Entry door
-  addZ(APT.ENTRY_DOOR_Z1, APT.Z_ARCH_N, APT.X_VEST_E - 0.14, 'door'); // 24 см South door pier
+  // Vestibule East wall chain (20 + 96 entry door + 29 = 145)
+  addZ(APT.Z0, APT.ENTRY_DOOR_Z0, APT.X_VEST_E - 0.14, 'door'); // 20 см Left/North door pier
+  addZ(
+    APT.ENTRY_DOOR_Z0,
+    APT.ENTRY_DOOR_Z1,
+    APT.X_VEST_E - 0.14,
+    'door',
+    `вход ${Math.round((APT.ENTRY_DOOR_Z1 - APT.ENTRY_DOOR_Z0) * 100)}`
+  ); // 96 см Entry door
+  addZ(APT.ENTRY_DOOR_Z1, APT.Z_ARCH_N, APT.X_VEST_E - 0.14, 'door'); // 29 см Right/South door pier
 
   // Vertical heights of Entry door & Archway
   addY(APT.X_VEST_E - 0.08, APT.ENTRY_DOOR_Z0, 0, APT.ENTRY_DOOR_H, tickX.clone().negate(), 'door', 'h 210');
   addY(APT.X_ARCH_R - 0.06, APT.Z_ARCH_N + 0.2, 0, APT.ARCH_H, tickX.clone().negate(), 'door', 'h 226');
 
-  // Hallway corridor & washing machine niche between Living Room and Bathroom
-  addX(APT.X4, APT.X5, APT.Z1 + 0.55, 'wall'); // 100 см Hallway width
-  addZ(APT.Z_HALL_CLOSET_N, APT.Z_HALL_S, APT.X4 + 0.48, 'wall'); // 70 см Washing machine niche depth
+  // Hallway corridor & washing machine niche between Living Room and Bathroom (78 cm left, 76.5 cm bathroom side)
+  addX(APT.X4, APT.X5, APT.Z1 + 0.55, 'wall'); // Hallway width
+  addZ(APT.Z_HALL_CLOSET_N, APT.Z_HALL_S, APT.X4 + 0.14, 'wall'); // 78 см Washing machine niche (partition side)
+  addZ(APT.Z1 + ROOM.DOOR_X1, APT.Z_HALL_S, APT.X5 - 0.14, 'wall'); // 76.5 см Washing machine niche (bathroom side)
 
   // --- 4. КУХНЯ (Room 3: X = 7.32..10.08, Z = 3.85..7.05) ---
   // South exterior wall: Kitchen window & piers chain
@@ -1337,16 +1361,22 @@ function buildApartmentDimensions(): {
   addX(APT.X6, colFaceX, APT.Z1 + 2.1, 'wall'); // 137 см Clear width past Terrazzo wall
   addZ(APT.Z1, APT.Z_BATH_S, APT.X6 + 0.72, 'wall'); // 276 см Bathroom interior length
 
-  // West wall: Bathroom doorway chain (68 + 76 door + 132)
-  addZ(APT.Z1, bathDoorZ0, APT.X6 + 0.12, 'wall'); // 68 см Bathtub width / North pier
-  addZ(bathDoorZ0, bathDoorZ1, APT.X6 + 0.12, 'door', 'дверь 76'); // 76 см Bathroom doorway
-  addZ(bathDoorZ1, APT.Z_BATH_S, APT.X6 + 0.12, 'wall'); // 132 см South pier to toilet wall
+  // West wall: Bathroom doorway chain to toilet installation tile face (68.5 + 80 door + 116.5)
+  addZ(APT.Z1, bathDoorZ0, APT.X6 + 0.12, 'wall'); // 68.5 см Bathtub pier
+  addZ(
+    bathDoorZ0,
+    bathDoorZ1,
+    APT.X6 + 0.12,
+    'door',
+    `дверь ${Math.round((ROOM.DOOR_X1 - ROOM.DOOR_X0) * 100)}`
+  ); // 80 см Bathroom doorway
+  addZ(bathDoorZ1, ledgeFrontZ, APT.X6 + 0.12, 'wall'); // 116.5 см Towel-warmer wall to installation tile
 
-  // East wall: Shower zone (81) + Protruding Terrazzo sink wall (105) + Ledge (22)
-  addZ(bathDoorZ0, colZ0, APT.X7 - 0.12, 'wall'); // 81 см Shower zone
-  addZ(colZ0, ledgeFrontZ, colFaceX - 0.12, 'wall'); // 105 см Protruding Terrazzo sink wall
-  addX(colFaceX, APT.X7, colZ0 - 0.08, 'wall'); // 28 см Terrazzo column depth
-  addZ(ledgeFrontZ, APT.Z_BATH_S, APT.X6 + 0.45, 'wall'); // 22 см Toilet ledge depth
+  // East wall: Shower drain zone (90) + Protruding Terrazzo sink box (107 x 22.5) + Ledge (17)
+  addZ(APT.Z1 + ROOM.SHOWER_X0, colZ0, APT.X7 - 0.12, 'wall'); // 90 см Shower drain zone
+  addZ(colZ0, ledgeFrontZ, colFaceX - 0.12, 'wall'); // 107 см Protruding Terrazzo sink wall
+  addX(colFaceX, APT.X7, colZ0 - 0.08, 'wall'); // 22.5 см Terrazzo box depth
+  addZ(ledgeFrontZ, APT.Z_BATH_S, APT.X6 + 0.45, 'wall'); // 17 см Toilet ledge depth
 
   g.add(basicGroup, detailedGroup);
 
@@ -1382,11 +1412,11 @@ export function buildApartmentShell(
 
   // Main apartment footprint plinth + Entry vestibule protrusion plinth
   const plinthMain = new THREE.Mesh(
-    new THREE.BoxGeometry(APT.X7 + ET * 2 + 0.08, 0.1, APT.Z2 - APT.Z1 + ET * 2 + 0.08),
+    new THREE.BoxGeometry(APT.X7 - APT.X0 + ET * 2 + 0.08, 0.1, APT.Z2 - APT.Z1 + ET * 2 + 0.08),
     plinthMat
   );
   plinthMain.position.set(
-    APT.X7 * 0.5,
+    (APT.X0 + APT.X7) * 0.5,
     -0.092,
     (APT.Z1 + APT.Z2) * 0.5
   );
@@ -1447,27 +1477,20 @@ export function buildApartmentShell(
   const floorGroup = new THREE.Group();
   floorGroup.name = 'ApartmentFloors';
   const floorMeshes: THREE.Mesh[] = [
-    // Left + Center rooms (Bedroom 5 + Living Room 4 + West Kitchen/Hallway strip X = 0 .. X5)
-    makeScreedSlab(APT.X0, APT.X5 + 0.04, APT.Z1, APT.Z2, mats),
+    // Left + Center rooms (Bedroom 5 + Living Room 4 + West Kitchen/Hallway strip X = 0 .. X5, flush with bathroom doorway tile seam)
+    makeScreedSlab(APT.X0, APT.X5, APT.Z1, APT.Z2, mats),
     // Floor continuation inside the Bedroom walk-in closet recessed radiator niche (South wall)
     makeScreedSlab(1.26, 2.31, APT.Z2, APT.Z2 + 0.11, mats),
-    // Floor continuations inside the 3 recessed under-window radiator niches (Bedroom, Living Room, Kitchen)
-    makeScreedSlab(-radNicheD, APT.X0, APT.WIN_BED2_Z0, APT.WIN_BED2_Z1, mats),
+    // Floor continuations inside the 3 recessed under-window radiator niches + deep balcony doorway reveal
+    makeScreedSlab(APT.X0 - radNicheD, APT.X0, APT.WIN_BED2_Z0, APT.WIN_BED2_Z1, mats),
     makeScreedSlab(livNicheX0, APT.WIN_LIV_X1, APT.Z2, APT.Z2 + radNicheD, mats),
+    makeScreedSlab(APT.BALC_DOOR_X0, APT.BALC_DOOR_X1, APT.Z2, APT.Z2 + ET * 0.72, mats),
     makeScreedSlab(APT.WIN_KIT_X0, APT.WIN_KIT_X1, APT.Z2, APT.Z2 + radNicheD, mats),
-    // Entry Hallway upper vestibule (2610 x 1475 mm) + 900 mm archway threshold floor
+    // Entry Hallway upper vestibule + archway threshold floor
     makeScreedSlab(APT.X_HALL_W, APT.X_VEST_E + 0.02, APT.Z0, APT.Z_ARCH_N + 0.02, mats),
     makeScreedSlab(APT.X_ARCH_L - 0.02, APT.X_ARCH_R + 0.02, APT.Z_ARCH_N, APT.Z1 + 0.02, mats),
     // Kitchen East half below Bathroom (X = X5 .. X7, Z = Z_BATH_S .. Z2)
     makeScreedSlab(APT.X5, APT.X7, APT.Z_BATH_S, APT.Z2, mats),
-    // Subtle doorway threshold transition strip under bathroom door (aligned parametrically with ROOM.DOOR_X0..X1)
-    makeScreedSlab(
-      APT.X5,
-      APT.X6 + 0.01,
-      APT.Z1 + ROOM.DOOR_X0 - 0.03,
-      APT.Z1 + ROOM.DOOR_X1 + 0.03,
-      mats
-    ),
   ];
   floorGroup.add(...floorMeshes);
   group.add(floorGroup);
@@ -1653,9 +1676,9 @@ export function buildApartmentShell(
   const northExtGroup = new THREE.Group();
   northExtGroup.name = 'NorthExteriorWall';
 
-  // Bedroom North exterior wall (X = -ET .. X1) + Living Room North exterior wall (X = X1 .. X_HALL_W - VT)
+  // Bedroom North exterior wall (X = X0 - ET .. X1) + Living Room North exterior wall (X = X1 .. X_HALL_W - VT)
   northExtGroup.add(
-    makeWhiteWall(-ET, APT.X1, 0, H, APT.Z_ARCH_N, APT.Z1, mats, 'bedroom'),
+    makeWhiteWall(APT.X0 - ET, APT.X1, 0, H, APT.Z_ARCH_N, APT.Z1, mats, 'bedroom'),
     makeWhiteWall(APT.X1, APT.X_HALL_W - VT, 0, H, APT.Z_ARCH_N, APT.Z1, mats, 'main')
   );
   // Entry Vestibule West exterior wall (200 mm thick, X = X_HALL_W - VT .. X_HALL_W, Z = Z0 - VT .. Z1)
@@ -1735,49 +1758,55 @@ export function buildApartmentShell(
   const winH = APT.WIN_TOP_Y - APT.WIN_SILL_Y;
   const winMidY = (APT.WIN_SILL_Y + APT.WIN_TOP_Y) * 0.5;
 
+  const westX0 = APT.X0 - ET;
+  const westX1 = APT.X0;
+
   // 1) North corner pier (Z = Z1 .. WIN_BED1_Z0)
   westExtGroup.add(
-    makeWhiteWall(-ET, 0, 0, H, APT.Z1, APT.WIN_BED1_Z0, mats, 'bedroom')
+    makeWhiteWall(westX0, westX1, 0, H, APT.Z1, APT.WIN_BED1_Z0, mats, 'bedroom')
   );
   // 2) Window 1 (North / right when facing West): below sill + header + 2-pane PVC window
   westExtGroup.add(
-    makeWhiteWall(-ET, 0, 0, APT.WIN_SILL_Y, APT.WIN_BED1_Z0, APT.WIN_BED1_Z1, mats, 'bedroom')
+    makeWhiteWall(westX0, westX1, 0, APT.WIN_SILL_Y, APT.WIN_BED1_Z0, APT.WIN_BED1_Z1, mats, 'bedroom')
   );
   westExtGroup.add(
-    makeWhiteWall(-ET, 0, APT.WIN_TOP_Y, H, APT.WIN_BED1_Z0, APT.WIN_BED1_Z1, mats, 'bedroom')
+    makeWhiteWall(westX0, westX1, APT.WIN_TOP_Y, H, APT.WIN_BED1_Z0, APT.WIN_BED1_Z1, mats, 'bedroom')
   );
+  const winRecessFrac = 0.72;
   const bedWin1 = createWindowAssembly(
     APT.WIN_BED1_Z1 - APT.WIN_BED1_Z0,
     winH,
     ET,
     mats,
-    2
+    2,
+    winRecessFrac
   );
   bedWin1.rotation.y = -Math.PI / 2;
-  bedWin1.position.set(-ET * 0.45, winMidY, (APT.WIN_BED1_Z0 + APT.WIN_BED1_Z1) * 0.5);
+  bedWin1.position.set(westX1 - ET * winRecessFrac, winMidY, (APT.WIN_BED1_Z0 + APT.WIN_BED1_Z1) * 0.5);
   westExtGroup.add(bedWin1);
 
   // 3) Solid 320 mm masonry pier between the two Bedroom windows (Z = WIN_BED1_Z1 .. WIN_BED2_Z0)
   westExtGroup.add(
-    makeWhiteWall(-ET, 0, 0, H, APT.WIN_BED1_Z1, APT.WIN_BED2_Z0, mats, 'bedroom')
+    makeWhiteWall(westX0, westX1, 0, H, APT.WIN_BED1_Z1, APT.WIN_BED2_Z0, mats, 'bedroom')
   );
 
   // 4) Window 2 (South / left when facing West): recessed under-sill radiator niche + header + 2-pane PVC window
   westExtGroup.add(
-    makeWhiteWall(-ET, -radNicheD, 0, APT.WIN_SILL_Y, APT.WIN_BED2_Z0, APT.WIN_BED2_Z1, mats, 'bedroom')
+    makeWhiteWall(westX0, westX1 - radNicheD, 0, APT.WIN_SILL_Y, APT.WIN_BED2_Z0, APT.WIN_BED2_Z1, mats, 'bedroom')
   );
   westExtGroup.add(
-    makeWhiteWall(-ET, 0, APT.WIN_TOP_Y, H, APT.WIN_BED2_Z0, APT.WIN_BED2_Z1, mats, 'bedroom')
+    makeWhiteWall(westX0, westX1, APT.WIN_TOP_Y, H, APT.WIN_BED2_Z0, APT.WIN_BED2_Z1, mats, 'bedroom')
   );
   const bedWin2 = createWindowAssembly(
     APT.WIN_BED2_Z1 - APT.WIN_BED2_Z0,
     winH,
     ET,
     mats,
-    2
+    2,
+    winRecessFrac
   );
   bedWin2.rotation.y = -Math.PI / 2;
-  bedWin2.position.set(-ET * 0.45, winMidY, (APT.WIN_BED2_Z0 + APT.WIN_BED2_Z1) * 0.5);
+  bedWin2.position.set(westX1 - ET * winRecessFrac, winMidY, (APT.WIN_BED2_Z0 + APT.WIN_BED2_Z1) * 0.5);
   westExtGroup.add(bedWin2);
 
   // White 8-section heating radiator recessed inside the LEFT Bedroom window niche (facing +X into room)
@@ -1786,15 +1815,16 @@ export function buildApartmentShell(
   const bedRadZ = (APT.WIN_BED2_Z0 + APT.WIN_BED2_Z1) * 0.5 - 0.02; // 3.70 m (slightly right to clear left feed pipes)
   const bedRadiator = createWhiteRadiator(bedRadSections, mats, 'negX');
   bedRadiator.rotation.y = Math.PI / 2;
-  bedRadiator.position.set(-radNicheD, 0.42, bedRadZ);
+  bedRadiator.position.set(westX1 - radNicheD, 0.42, bedRadZ);
   westExtGroup.add(bedRadiator);
 
   // Two parallel horizontal white PPR heating pipes running from the closet partition along the West wall into the recessed bedroom radiator (per photo)
   const bedPartNorthZ = APT.BED_CLOSET_Z - APT.THIN_T * 0.5; // 5.45 m
   const bedRadSouthPortZ = bedRadZ + bedRadW * 0.5; // 4.02 m
   const bedElbowZ = APT.WIN_BED2_Z1 - 0.032; // 4.188 m (steps into niche just past reveal)
-  const bedRadPortX = -radNicheD + (0.032 + 0.072 * 0.52); // -0.06056 m (radiator manifold X)
-  const bedPipeX = 0.044; // Matches closet West-wall PPR pipe plane
+  const bedRadPortX = westX1 - radNicheD + (0.032 + 0.072 * 0.52); // radiator manifold X
+  const bedPipeOffset = 0.044; // Pipe standoff from West inner face
+  const bedPipeX = westX1 + bedPipeOffset; // Matches closet West-wall PPR pipe plane
   const bedRunLen = bedPartNorthZ - bedElbowZ;
   const bedJogLen = bedPipeX - bedRadPortX;
   const bedStubLen = bedElbowZ - bedRadSouthPortZ;
@@ -1812,7 +1842,7 @@ export function buildApartmentShell(
   const bedElbowGeo = new THREE.SphereGeometry(0.015, 10, 8);
   const bedUnionGeo = new THREE.CylinderGeometry(0.016, 0.016, 0.026, 10);
   bedUnionGeo.rotateX(Math.PI / 2);
-  const bedClipGeo = new THREE.BoxGeometry(bedPipeX, 0.016, 0.016);
+  const bedClipGeo = new THREE.BoxGeometry(bedPipeOffset, 0.016, 0.016);
 
   for (const py of [0.42 + 0.56 * 0.5 - 0.055, 0.42 - 0.56 * 0.5 + 0.055]) {
     const runPipe = new THREE.Mesh(bedRunGeo, mats.windowFrameWhite);
@@ -1826,7 +1856,7 @@ export function buildApartmentShell(
 
     for (const cz of [5.12, 4.62]) {
       const clip = new THREE.Mesh(bedClipGeo, mats.windowFrameWhite);
-      clip.position.set(bedPipeX * 0.5, py, cz);
+      clip.position.set(westX1 + bedPipeOffset * 0.5, py, cz);
       bedPipesGroup.add(clip);
     }
 
@@ -1847,7 +1877,7 @@ export function buildApartmentShell(
 
   // 5) South pier down to South corner (Z = WIN_BED2_Z1 .. Z2 + ET)
   westExtGroup.add(
-    makeWhiteWall(-ET, 0, 0, H, APT.WIN_BED2_Z1, APT.Z2 + ET, mats, 'bedroom')
+    makeWhiteWall(westX0, westX1, 0, H, APT.WIN_BED2_Z1, APT.Z2 + ET, mats, 'bedroom')
   );
 
   // 6) Bedroom Walk-in Closet (Гардеробная) Heating Riser & West-Wall PPR Pipes (per photo)
@@ -1858,7 +1888,7 @@ export function buildApartmentShell(
   const closetRadMidY = 0.42;
   const closetUpperY = closetRadMidY + 0.56 * 0.5 - 0.055; // 0.645 m
   const closetLowerY = closetRadMidY - 0.56 * 0.5 + 0.055; // 0.195 m
-  const riserX = 0.044;
+  const riserX = westX1 + bedPipeOffset;
   const riserZ = APT.Z2 - 0.044;
   const closetPartZ = APT.BED_CLOSET_Z + APT.THIN_T * 0.5; // 5.55 m (South face of closet partition)
 
@@ -1889,10 +1919,10 @@ export function buildApartmentShell(
   }
 
   // Wall pipe clips holding vertical riser to West wall
-  const westClipGeo = new THREE.BoxGeometry(riserX, 0.016, 0.016);
+  const westClipGeo = new THREE.BoxGeometry(bedPipeOffset, 0.016, 0.016);
   for (const cy of [1.28, 1.98]) {
     const clip = new THREE.Mesh(westClipGeo, mats.windowFrameWhite);
-    clip.position.set(riserX * 0.5, cy, riserZ);
+    clip.position.set(westX1 + bedPipeOffset * 0.5, cy, riserZ);
     westClosetPipes.add(clip);
   }
 
@@ -1914,7 +1944,7 @@ export function buildApartmentShell(
 
     for (const cz of [6.52, 6.02]) {
       const clip = new THREE.Mesh(westClipGeo, mats.windowFrameWhite);
-      clip.position.set(riserX * 0.5, py, cz);
+      clip.position.set(westX1 + bedPipeOffset * 0.5, py, cz);
       westClosetPipes.add(clip);
     }
   }
@@ -2210,9 +2240,9 @@ export function buildApartmentShell(
   const southExtGroup = new THREE.Group();
   southExtGroup.name = 'SouthExteriorWall';
 
-  // 1) Bedroom South wall with recessed Walk-in Closet radiator niche (X = 0 .. X1) + Living Room left pier (X = X1 .. WIN_LIV_X0)
+  // 1) Bedroom South wall with recessed Walk-in Closet radiator niche (X = X0 .. X1) + Living Room left pier (X = X1 .. WIN_LIV_X0)
   southExtGroup.add(
-    makeWhiteWall(0, closetNicheX0, 0, H, APT.Z2, APT.Z2 + ET, mats, 'bedroom'),
+    makeWhiteWall(APT.X0, closetNicheX0, 0, H, APT.Z2, APT.Z2 + ET, mats, 'bedroom'),
     makeWhiteWall(closetNicheX0, closetNicheX1, 0, closetNicheH, APT.Z2 + closetNicheD, APT.Z2 + ET, mats, 'bedroom'),
     makeWhiteWall(closetNicheX0, closetNicheX1, closetNicheH, H, APT.Z2, APT.Z2 + ET, mats, 'bedroom'),
     makeWhiteWall(closetNicheX1, APT.X1, 0, H, APT.Z2, APT.Z2 + ET, mats, 'bedroom'),
@@ -2290,11 +2320,11 @@ export function buildApartmentShell(
   }
   mergeStaticMeshes(southClosetPipes);
   southExtGroup.add(southClosetPipes);
-  // 2) Living Room South-West vertical heating riser box (короб стояка, 12 x 14 cm, floor-to-ceiling)
+  // 2) Living Room South-West vertical heating riser box (короб стояка справа у окна: 23 x 14 cm, floor-to-ceiling)
   //    + small recessed corner pocket between the riser box & the under-window radiator niche
-  const livRiserBoxW = 0.12;
-  const livRiserBoxD = 0.14;
-  const livRiserBoxX1 = APT.X2 + livRiserBoxW; // 3.54 m
+  const livRiserBoxW = APT.LIV_RISER_W;
+  const livRiserBoxD = APT.LIV_RISER_D;
+  const livRiserBoxX1 = APT.X2 + livRiserBoxW; // 3.65 m (leaves 9 cm flat pier to window opening at 3.74 m)
   southExtGroup.add(
     makeWhiteWall(APT.X2, livRiserBoxX1, 0, H, APT.Z2 - livRiserBoxD, APT.Z2, mats)
   );
@@ -2305,7 +2335,7 @@ export function buildApartmentShell(
   southExtGroup.add(
     makeWhiteWall(livNicheX0, APT.WIN_LIV_X1, 0, APT.WIN_SILL_Y, APT.Z2 + radNicheD, APT.Z2 + ET, mats)
   );
-  // 2b) Solid 300 mm masonry pier between Living Room Window (1120) & Balcony Door block (1100)
+  // 2b) Solid masonry pier between Living Room Window & Balcony Door block
   southExtGroup.add(
     makeWhiteWall(APT.WIN_LIV_X1, APT.BALC_DOOR_X0, 0, H, APT.Z2, APT.Z2 + ET, mats)
   );
@@ -2313,25 +2343,28 @@ export function buildApartmentShell(
   southExtGroup.add(
     makeWhiteWall(APT.WIN_LIV_X0, APT.BALC_DOOR_X1, APT.WIN_TOP_Y, H, APT.Z2, APT.Z2 + ET, mats)
   );
-  // Living Room 2-pane Window
+  // Living Room 2-pane Window (deep ~32 cm interior plaster reveal matching Stalinist brick facade)
   const livWin = createWindowAssembly(
     APT.WIN_LIV_X1 - APT.WIN_LIV_X0,
     APT.WIN_TOP_Y - APT.WIN_SILL_Y,
     ET,
     mats,
-    2
+    2,
+    winRecessFrac
   );
   livWin.position.set(
     (APT.WIN_LIV_X0 + APT.WIN_LIV_X1) * 0.5,
     (APT.WIN_SILL_Y + APT.WIN_TOP_Y) * 0.5,
-    APT.Z2 + ET * 0.45
+    APT.Z2 + ET * winRecessFrac
   );
   southExtGroup.add(livWin);
 
   // White sectional heating radiator recessed inside the Living Room under-window niche (side-piped from SW riser box)
-  const livRadCenterX = 4.22;
+  const livRadSections = 9;
+  const livRadW = livRadSections * 0.08; // 0.72 m
+  const livRadCenterX = APT.WIN_LIV_X1 - 0.05 - livRadW * 0.5; // 4.34 m (leaves clean space on West side for shut-off valves)
   const livRadY = 0.42;
-  const livRadiator = createWhiteRadiator(10, mats, 'posX');
+  const livRadiator = createWhiteRadiator(livRadSections, mats, 'posX');
   livRadiator.rotation.y = Math.PI;
   livRadiator.position.set(livRadCenterX, livRadY, APT.Z2 + radNicheD);
   southExtGroup.add(livRadiator);
@@ -2343,10 +2376,10 @@ export function buildApartmentShell(
   const livPipeR = 0.0135;
   const livPipeExitZ = APT.Z2 - 0.042;
   const livRadPortZ = APT.Z2 + radNicheD - (0.032 + 0.072 * 0.52); // 7.11056 m (exact manifold center Z)
-  const livRadWestPortX = livRadCenterX - (10 * 0.08) * 0.5 - 0.008; // 3.812 m (West manifold port X)
+  const livRadWestPortX = livRadCenterX - livRadW * 0.5 - 0.008;
   const livValveLen = 0.056;
   const livUnionLen = 0.024;
-  const livValveStartX = livRadWestPortX - livValveLen - livUnionLen; // 3.732 m
+  const livValveStartX = livRadWestPortX - livValveLen - livUnionLen;
 
   const redValveHandleMat = new THREE.MeshStandardMaterial({
     color: 0xb52d27,
@@ -2422,7 +2455,7 @@ export function buildApartmentShell(
 
   // Living Room Full-Height Balcony Door (with operable hinged leaf for Walk Mode)
   const balcDoorCenterX = (APT.BALC_DOOR_X0 + APT.BALC_DOOR_X1) * 0.5;
-  const balcGlazingZ = APT.Z2 + ET * 0.45;
+  const balcGlazingZ = APT.Z2 + ET * winRecessFrac;
   const balcDoor = createBalconyDoor(
     APT.BALC_DOOR_X1 - APT.BALC_DOOR_X0,
     APT.WIN_TOP_Y,
@@ -2439,8 +2472,9 @@ export function buildApartmentShell(
     makeWhiteWall(APT.BALC_DOOR_X1, APT.WIN_KIT_X0, 0, H, APT.Z2, APT.Z2 + ET, mats)
   );
   // 4a) Living Room South-East matching vertical riser box (со стороны двери на балкон, угол арки: 12 x 14 cm, floor-to-ceiling)
+  const seRiserBoxW = 0.12;
   southExtGroup.add(
-    makeWhiteWall(APT.X3 - livRiserBoxW, APT.X3, 0, H, APT.Z2 - livRiserBoxD, APT.Z2, mats)
+    makeWhiteWall(APT.X3 - seRiserBoxW, APT.X3, 0, H, APT.Z2 - livRiserBoxD, APT.Z2, mats)
   );
   // 5) Under Kitchen Window — recessed radiator niche
   southExtGroup.add(
@@ -2456,17 +2490,18 @@ export function buildApartmentShell(
     APT.WIN_TOP_Y - APT.WIN_SILL_Y,
     ET,
     mats,
-    2
+    2,
+    winRecessFrac
   );
   kitWin.position.set(
     (APT.WIN_KIT_X0 + APT.WIN_KIT_X1) * 0.5,
     (APT.WIN_SILL_Y + APT.WIN_TOP_Y) * 0.5,
-    APT.Z2 + ET * 0.45
+    APT.Z2 + ET * winRecessFrac
   );
   southExtGroup.add(kitWin);
 
   // White sectional heating radiator recessed inside the Kitchen under-window niche (side-piped from SW archway riser box)
-  const kitRadCenterX = 8.66;
+  const kitRadCenterX = (APT.WIN_KIT_X0 + APT.WIN_KIT_X1) * 0.5 + 0.04;
   const kitRadY = 0.42;
   const kitRadiator = createWhiteRadiator(10, mats, 'posX');
   kitRadiator.rotation.y = Math.PI;
@@ -2477,8 +2512,8 @@ export function buildApartmentShell(
   // along the 65 cm left pier into the recessed Kitchen radiator with shut-off ball valves & red butterfly handles
   const kitRadPipes = new THREE.Group();
   kitRadPipes.name = 'KitchenRadiatorPipes';
-  const kitRadWestPortX = kitRadCenterX - (10 * 0.08) * 0.5 - 0.008; // 8.252 m
-  const kitValveStartX = kitRadWestPortX - livValveLen - livUnionLen; // 8.172 m
+  const kitRadWestPortX = kitRadCenterX - (10 * 0.08) * 0.5 - 0.008;
+  const kitValveStartX = kitRadWestPortX - livValveLen - livUnionLen;
   const kitClipGeo = new THREE.BoxGeometry(0.016, 0.016, APT.Z2 - livPipeExitZ);
 
   for (const py of [kitRadY + 0.225, kitRadY - 0.225]) {
@@ -2488,7 +2523,7 @@ export function buildApartmentShell(
     kitRadPipes.add(collar);
 
     // Wall clips along the 65 cm pier between the archway corner and Kitchen window niche
-    for (const cx of [7.54, 7.8]) {
+    for (const cx of [APT.X4 + 0.22, APT.X4 + 0.48]) {
       const clip = new THREE.Mesh(kitClipGeo, mats.windowFrameWhite);
       clip.position.set(cx, py, (livPipeExitZ + APT.Z2) * 0.5);
       kitRadPipes.add(clip);
@@ -2551,7 +2586,7 @@ export function buildApartmentShell(
   const interiorWalls = new THREE.Group();
   interiorWalls.name = 'InteriorWhitePartitions';
 
-  // 1) Bedroom / Living Room dividing wall (X = X1..X2, with 850 mm doorway; Bedroom face = bedroomWallMat, Living face = aptWhiteWall)
+  // 1) Bedroom / Living Room dividing wall (X = X1..X2, with 900 mm doorway; Bedroom face = bedroomWallMat, Living face = aptWhiteWall)
   interiorWalls.add(
     makeWhiteWall(APT.X1, APT.X2, 0, H, APT.Z1, APT.BED_DOOR_Z0, mats, 'split_bedroom_west')
   );
@@ -2562,11 +2597,11 @@ export function buildApartmentShell(
     makeWhiteWall(APT.X1, APT.X2, 0, H, APT.BED_DOOR_Z1, APT.Z2, mats, 'split_bedroom_west')
   );
 
-  // 2) Bedroom walk-in wardrobe / closet partition wall (100 mm thick, 2200 mm wide from West wall)
+  // 2) Bedroom walk-in wardrobe / closet partition wall (100 mm thick, 2450 mm wide from West wall X0 to BED_CLOSET_X1)
   interiorWalls.add(
     makeWhiteWall(
       APT.X0,
-      APT.BED_CLOSET_W,
+      APT.BED_CLOSET_X1,
       0,
       H,
       APT.BED_CLOSET_Z - APT.THIN_T * 0.5,
@@ -2575,6 +2610,49 @@ export function buildApartmentShell(
       'bedroom'
     )
   );
+
+  // 2b) Bedroom recessed electrical socket back-boxes (Подрозетники) on North face of walk-in closet partition:
+  //     Upper double box: center 36 cm from window wall (X0 + 0.36), height 60 cm (71 mm standard horizontal pitch)
+  //     Lower single box: center 39 cm from window wall (X0 + 0.39), height 25 cm
+  const bedSocketsGroup = new THREE.Group();
+  bedSocketsGroup.name = 'BedroomClosetWallSockets';
+  const bedSocketWallZ = APT.BED_CLOSET_Z - APT.THIN_T * 0.5;
+  const bedRimGeo = new THREE.CylinderGeometry(0.034, 0.034, 0.006, 18);
+  bedRimGeo.rotateX(Math.PI / 2);
+  const bedCavityGeo = new THREE.CylinderGeometry(0.028, 0.028, 0.007, 16);
+  bedCavityGeo.rotateX(Math.PI / 2);
+  const bedEarGeo = new THREE.BoxGeometry(0.007, 0.007, 0.0065);
+  const bedSocketPitch = 0.071; // Standard 71 mm European flush-box gang spacing
+
+  const bedSocketSpecs: Array<[number, number]> = [
+    // Upper double (midpoint X0 + 0.36, Y = 0.60 m)
+    [APT.X0 + 0.36 - bedSocketPitch * 0.5, 0.6],
+    [APT.X0 + 0.36 + bedSocketPitch * 0.5, 0.6],
+    // Lower single (center X0 + 0.39, Y = 0.25 m)
+    [APT.X0 + 0.39, 0.25],
+  ];
+
+  for (const [sx, sy] of bedSocketSpecs) {
+    const rim = new THREE.Mesh(bedRimGeo, mats.darkMetal);
+    rim.position.set(sx, sy, bedSocketWallZ - 0.003);
+    const cavity = new THREE.Mesh(bedCavityGeo, ventCavityMat);
+    cavity.position.set(sx, sy, bedSocketWallZ - 0.0036);
+    bedSocketsGroup.add(rim, cavity);
+
+    // Subtle mounting screw-ear notches at cardinal points of each recessed box
+    for (const [ex, ey] of [
+      [-0.031, 0],
+      [0.031, 0],
+      [0, -0.031],
+      [0, 0.031],
+    ]) {
+      const ear = new THREE.Mesh(bedEarGeo, mats.darkMetal);
+      ear.position.set(sx + ex, sy + ey, bedSocketWallZ - 0.0032);
+      bedSocketsGroup.add(ear);
+    }
+  }
+  mergeStaticMeshes(bedSocketsGroup);
+  interiorWalls.add(bedSocketsGroup);
 
   // 3) Living Room / Kitchen dividing wall (X = X3..X4):
   //    Encloses 700 mm Washing Machine Niche (Z_HALL_CLOSET_N..Z_HALL_S) + 600 mm Kitchen Fridge Alcove (Z_HALL_S+120..Z_KIT_N)
@@ -2670,11 +2748,11 @@ export function buildApartmentShell(
 
   // Main ceiling (excludes bathroom ceiling footprint at X >= X5, Z = Z1..Z_BATH_S so Bathroom ceiling renders cleanly!)
   const ceilLeftCenter = new THREE.Mesh(
-    new THREE.BoxGeometry(APT.X5 + ET, 0.08, APT.Z2 + ET - APT.Z_ARCH_N),
+    new THREE.BoxGeometry(APT.X5 - (APT.X0 - ET), 0.08, APT.Z2 + ET - APT.Z_ARCH_N),
     mats.ceilingWhite
   );
   ceilLeftCenter.position.set(
-    (APT.X5 - ET) * 0.5,
+    (APT.X0 - ET + APT.X5) * 0.5,
     H + 0.04,
     (APT.Z_ARCH_N + APT.Z2 + ET) * 0.5
   );

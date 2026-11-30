@@ -65,12 +65,17 @@ const _p3 = new THREE.Vector3();
 const _spriteWorld = new THREE.Vector3();
 
 function formatMetersCm(meters: number): string {
-  const cm = Math.round(meters * 100);
-  return `${meters.toFixed(2)} м  (${cm} см)`;
+  const cmExact = Math.round(meters * 1000) / 10;
+  const hasHalfCm = Math.abs(cmExact - Math.round(cmExact)) >= 0.25;
+  const cmLabel = hasHalfCm ? cmExact.toFixed(1) : `${Math.round(cmExact)}`;
+  const mLabel = hasHalfCm ? meters.toFixed(3) : meters.toFixed(2);
+  return `${mLabel} м  (${cmLabel} см)`;
 }
 
 function formatCmShort(meters: number): string {
-  return `${Math.round(meters * 100)} см`;
+  const cmExact = Math.round(meters * 1000) / 10;
+  const hasHalfCm = Math.abs(cmExact - Math.round(cmExact)) >= 0.25;
+  return hasHalfCm ? `${cmExact.toFixed(1)} см` : `${Math.round(cmExact)} см`;
 }
 
 function buildSpansForSegment(
@@ -913,7 +918,7 @@ export function buildDemoWallSegments(cutaway: {
   const fridgeBackZ = APT.Z_HALL_S + APT.NICHE_DIVIDER_T;
 
   return [
-    // --- СПАЛЬНЯ ---
+    // --- СПАЛЬНЯ + ГАРДЕРОБНАЯ ---
     {
       id: 'bed_north',
       roomName: 'Спальня',
@@ -930,7 +935,7 @@ export function buildDemoWallSegments(cutaway: {
       roomName: 'Спальня',
       wallName: 'Северная стена',
       start: [APT.X0, 0, APT.Z1],
-      end: [APT.X0, 0, APT.Z2],
+      end: [APT.X0, 0, closetN],
       height: H,
       normal: [1, 0, 0],
       hitDepth: APT.EXT_T,
@@ -941,11 +946,22 @@ export function buildDemoWallSegments(cutaway: {
       ],
     },
     {
+      id: 'closet_west',
+      roomName: 'Гардеробная',
+      wallName: 'Северная стена',
+      start: [APT.X0, 0, closetS],
+      end: [APT.X0, 0, APT.Z2],
+      height: H,
+      normal: [1, 0, 0],
+      hitDepth: APT.EXT_T,
+      cutawayGroup: cutaway.west,
+    },
+    {
       id: 'bed_east',
       roomName: 'Спальня',
       wallName: 'Южная стена',
       start: [APT.X1, 0, APT.Z1],
-      end: [APT.X1, 0, APT.Z2],
+      end: [APT.X1, 0, closetN],
       height: H,
       normal: [-1, 0, 0],
       hitDepth: APT.INT_T * 0.5,
@@ -954,11 +970,21 @@ export function buildDemoWallSegments(cutaway: {
       ],
     },
     {
+      id: 'closet_east',
+      roomName: 'Гардеробная',
+      wallName: 'Южная стена',
+      start: [APT.X1, 0, closetS],
+      end: [APT.X1, 0, APT.Z2],
+      height: H,
+      normal: [-1, 0, 0],
+      hitDepth: APT.INT_T * 0.5,
+    },
+    {
       id: 'bed_closet_north',
       roomName: 'Спальня',
       wallName: 'Перегородка гардеробной',
       start: [APT.X0, 0, closetN],
-      end: [APT.BED_CLOSET_W, 0, closetN],
+      end: [APT.BED_CLOSET_X1, 0, closetN],
       height: H,
       normal: [0, 0, -1],
       hitDepth: APT.THIN_T * 0.5,
@@ -968,7 +994,7 @@ export function buildDemoWallSegments(cutaway: {
       roomName: 'Гардеробная',
       wallName: 'Перегородка спальни',
       start: [APT.X0, 0, closetS],
-      end: [APT.BED_CLOSET_W, 0, closetS],
+      end: [APT.BED_CLOSET_X1, 0, closetS],
       height: H,
       normal: [0, 0, 1],
       hitDepth: APT.THIN_T * 0.5,
@@ -989,15 +1015,37 @@ export function buildDemoWallSegments(cutaway: {
     {
       id: 'liv_west',
       roomName: 'Гостиная',
-      wallName: 'Северная стена',
+      wallName: 'Стена ТВ-зоны',
       start: [APT.X2, 0, APT.Z1],
-      end: [APT.X2, 0, APT.Z2],
+      end: [APT.X2, 0, APT.Z2 - APT.LIV_RISER_D],
       height: H,
       normal: [1, 0, 0],
       hitDepth: APT.INT_T * 0.5,
       openings: [
         { startM: APT.BED_DOOR_Z0 - APT.Z1, endM: APT.BED_DOOR_Z1 - APT.Z1, kind: 'door', label: 'Дверь' },
       ],
+    },
+    {
+      id: 'liv_sw_riser_n',
+      roomName: 'Гостиная',
+      wallName: 'Короб стояка (фронт)',
+      start: [APT.X2, 0, APT.Z2 - APT.LIV_RISER_D],
+      end: [APT.X2 + APT.LIV_RISER_W, 0, APT.Z2 - APT.LIV_RISER_D],
+      height: H,
+      normal: [0, 0, -1],
+      hitDepth: APT.LIV_RISER_D * 0.5,
+      cutawayGroup: cutaway.south,
+    },
+    {
+      id: 'liv_sw_riser_e',
+      roomName: 'Гостиная',
+      wallName: 'Короб стояка (глубина)',
+      start: [APT.X2 + APT.LIV_RISER_W, 0, APT.Z2 - APT.LIV_RISER_D],
+      end: [APT.X2 + APT.LIV_RISER_W, 0, APT.Z2],
+      height: H,
+      normal: [1, 0, 0],
+      hitDepth: APT.LIV_RISER_W * 0.5,
+      cutawayGroup: cutaway.south,
     },
     {
       id: 'liv_north',
@@ -1007,7 +1055,51 @@ export function buildDemoWallSegments(cutaway: {
       end: [APT.X_ARCH_L, 0, APT.Z1],
       height: H,
       normal: [0, 0, 1],
-      hitDepth: APT.EXT_T,
+      hitDepth: (APT.Z1 - APT.Z_ARCH_N) * 0.5,
+      cutawayGroup: cutaway.north,
+    },
+    {
+      id: 'hall_arch_stub',
+      roomName: 'Гостиная',
+      wallName: 'Простенок до санузла',
+      start: [APT.X_ARCH_R, 0, APT.Z1],
+      end: [APT.X5, 0, APT.Z1],
+      height: H,
+      normal: [0, 0, 1],
+      hitDepth: (APT.Z1 - APT.Z_ARCH_N) * 0.5,
+      cutawayGroup: cutaway.north,
+    },
+    {
+      id: 'entry_arch_header',
+      roomName: 'Прихожая',
+      wallName: 'Входная арка',
+      start: [APT.X_ARCH_L, APT.ARCH_H, APT.Z1],
+      end: [APT.X_ARCH_R, APT.ARCH_H, APT.Z1],
+      height: H - APT.ARCH_H,
+      normal: [0, 0, 1],
+      hitDepth: (APT.Z1 - APT.Z_ARCH_N) * 0.5,
+      cutawayGroup: cutaway.north,
+    },
+    {
+      id: 'entry_arch_jamb_l',
+      roomName: 'Прихожая',
+      wallName: 'Глубина арки',
+      start: [APT.X_ARCH_L, 0, APT.Z_ARCH_N],
+      end: [APT.X_ARCH_L, 0, APT.Z1],
+      height: APT.ARCH_H,
+      normal: [1, 0, 0],
+      hitDepth: 0.06,
+      cutawayGroup: cutaway.north,
+    },
+    {
+      id: 'entry_arch_jamb_r',
+      roomName: 'Прихожая',
+      wallName: 'Глубина арки',
+      start: [APT.X_ARCH_R, 0, APT.Z_ARCH_N],
+      end: [APT.X_ARCH_R, 0, APT.Z1],
+      height: APT.ARCH_H,
+      normal: [-1, 0, 0],
+      hitDepth: 0.06,
       cutawayGroup: cutaway.north,
     },
     {
@@ -1159,21 +1251,21 @@ export function buildDemoWallSegments(cutaway: {
       end: [APT.X_VEST_E, 0, APT.Z_ARCH_N],
       height: H,
       normal: [0, 0, -1],
-      hitDepth: 0.2,
+      hitDepth: (APT.Z1 - APT.Z_ARCH_N) * 0.5,
       cutawayGroup: cutaway.north,
       openings: [
         {
           startM: APT.X_ARCH_L - APT.X_HALL_W,
           endM: APT.X_ARCH_R - APT.X_HALL_W,
           kind: 'arch',
-          label: 'Проём',
+          label: 'Арка',
         },
       ],
     },
     {
       id: 'hall_niche',
       roomName: 'Холл',
-      wallName: 'Ниша шкафа',
+      wallName: 'Ниша стиралки (задняя стена)',
       start: [APT.X4, 0, APT.Z_HALL_S],
       end: [APT.X5, 0, APT.Z_HALL_S],
       height: H,
@@ -1181,11 +1273,21 @@ export function buildDemoWallSegments(cutaway: {
       hitDepth: APT.NICHE_DIVIDER_T * 0.5,
     },
     {
+      id: 'hall_niche_west',
+      roomName: 'Холл',
+      wallName: 'Ниша стиралки (перегородка)',
+      start: [APT.X4, 0, APT.Z_HALL_CLOSET_N],
+      end: [APT.X4, 0, APT.Z_HALL_S],
+      height: H,
+      normal: [1, 0, 0],
+      hitDepth: APT.INT_T * 0.5,
+    },
+    {
       id: 'hall_bath_ext',
       roomName: 'Холл',
-      wallName: 'Стена санузла',
+      wallName: 'Стена санузла / ниша стиралки',
       start: [APT.X5, 0, APT.Z1],
-      end: [APT.X5, 0, APT.Z_BATH_S],
+      end: [APT.X5, 0, APT.Z_HALL_S],
       height: H,
       normal: [-1, 0, 0],
       hitDepth: APT.INT_T * 0.5,
@@ -1208,33 +1310,66 @@ export function buildDemoWallSegments(cutaway: {
       cutawayGroup: cutaway.bathNorth,
     },
     {
-      id: 'bath_east',
+      id: 'bath_tub_wall',
       roomName: 'Санузел',
-      wallName: 'Южная стена',
+      wallName: 'Зона ванны',
       start: [APT.X7, 0, APT.Z1],
-      end: [APT.X7, 0, APT.Z_BATH_S],
+      end: [APT.X7, 0, APT.Z1 + ROOM.SHOWER_X0],
       height: ROOM.H,
       normal: [-1, 0, 0],
       hitDepth: APT.EXT_T,
       cutawayGroup: cutaway.bathEast,
     },
     {
-      id: 'bath_south',
+      id: 'bath_shower_zone',
       roomName: 'Санузел',
-      wallName: 'Западная стена',
-      start: [APT.X6, 0, APT.Z_BATH_S],
-      end: [APT.X7, 0, APT.Z_BATH_S],
+      wallName: 'Зона трапа (душ)',
+      start: [APT.X7, 0, APT.Z1 + ROOM.SHOWER_X0],
+      end: [APT.X7, 0, APT.Z1 + ROOM.COL_X0],
+      height: ROOM.H,
+      normal: [-1, 0, 0],
+      hitDepth: APT.EXT_T,
+      cutawayGroup: cutaway.bathEast,
+    },
+    {
+      id: 'bath_box_depth',
+      roomName: 'Санузел',
+      wallName: 'Глубина короба мойки',
+      start: [APT.X7 - ROOM.COL_Z, 0, APT.Z1 + ROOM.COL_X0],
+      end: [APT.X7, 0, APT.Z1 + ROOM.COL_X0],
       height: ROOM.H,
       normal: [0, 0, -1],
       hitDepth: 0.08,
+      cutawayGroup: cutaway.bathEast,
+    },
+    {
+      id: 'bath_sink_wall',
+      roomName: 'Санузел',
+      wallName: 'Короб мойки (терраццо)',
+      start: [APT.X7 - ROOM.COL_Z, 0, APT.Z1 + ROOM.COL_X0],
+      end: [APT.X7 - ROOM.COL_Z, 0, APT.Z1 + ROOM.LEDGE_X],
+      height: ROOM.H,
+      normal: [-1, 0, 0],
+      hitDepth: ROOM.COL_Z,
+      cutawayGroup: cutaway.bathEast,
+    },
+    {
+      id: 'bath_south',
+      roomName: 'Санузел',
+      wallName: 'Стена инсталляции',
+      start: [APT.X6, 0, APT.Z1 + ROOM.LEDGE_X],
+      end: [APT.X7 - ROOM.COL_Z, 0, APT.Z1 + ROOM.LEDGE_X],
+      height: ROOM.H,
+      normal: [0, 0, -1],
+      hitDepth: ROOM.LEDGE_DEPTH,
       cutawayGroup: cutaway.bathSouth,
     },
     {
       id: 'bath_west',
       roomName: 'Санузел',
-      wallName: 'Северная стена',
+      wallName: 'Северная стена (дверь / сушилка)',
       start: [APT.X6, 0, APT.Z1],
-      end: [APT.X6, 0, APT.Z_BATH_S],
+      end: [APT.X6, 0, APT.Z1 + ROOM.LEDGE_X],
       height: ROOM.H,
       normal: [1, 0, 0],
       hitDepth: APT.INT_T * 0.5,

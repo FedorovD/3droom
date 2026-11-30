@@ -103,7 +103,7 @@ export interface CameraPreset {
  *   local +Z (0..1.64) -> world -X (10.08..8.44, East to West)
  */
 export const ROOM = {
-  W: 2.76,
+  W: 2.82, // 2.65 m clear to toilet installation tile + 0.17 m installation ledge depth
   D: 1.64,
   H: 2.92,
   WALL_T: 0.12, // 120 mm partition wall per handwritten plan
@@ -123,68 +123,71 @@ export const ROOM = {
   NICHE_DEPTH: 0.14,
 
   SHOWER_X0: 0.68,
-  SHOWER_X1: 1.54, // 0.86 m walk-in shower zone (68 + 86 + 105 sink wall + 17 ledge = 276 cm)
+  SHOWER_X1: 1.58, // 0.90 m walk-in shower / drain zone from bathtub to Terrazzo box (68 + 90 + 101 sink wall + 17 ledge = 276 cm)
   DRAIN_X0: 0.74,
-  DRAIN_X1: 1.48,
+  DRAIN_X1: 1.52,
   DRAIN_Z: 0.09,
   DRAIN_W: 0.065,
 
-  COL_X0: 1.54, // Exposed Terrazzo sink wall to toilet installation (LEDGE_X 2.59 - 1.54 = exact 1.05 m = 105 cm!)
+  COL_X0: 1.58, // Exposed Terrazzo sink box starts at 1.58 m (LEDGE_X 2.65 - 1.58 = exact 1.07 m = 107 cm sink wall!)
   COL_X1: 2.06,
-  COL_Z: 0.24, // 1.64 - 0.24 = exact 1.40 m (140 cm) toilet installation & cabinet width
+  COL_Z: 0.225, // 22.5 cm depth of protruding Terrazzo box where the washbasin vanity mounts (leaves 141.5 cm clear width)
 
   LEDGE_DEPTH: 0.17, // 17 cm toilet installation ledge & upper cabinet depth
-  LEDGE_X: 2.76 - 0.17, // 2.59
+  LEDGE_X: 2.65, // 2.82 - 0.17 = 2.65 (East: 68 + 90 + 107 = 265; West: 68.5 + 80 + 116.5 = 265!)
   LEDGE_H: 1.18,
   TOILET_Z: 1.28, // Shifted right toward doorway wall (36 cm from corner Z = 1.64)
 
-  DOOR_X0: 0.68, // Door frame sits flush right against the bathtub corner (TUB_W = 0.68)
-  DOOR_X1: 1.44, // 0.76 m doorway opening (2.76 - 1.44 = 1.32 m pier to South wall)
+  DOOR_X0: 0.685, // 68.5 cm pier at bathtub corner (with 80 cm door -> 1.485; 2.65 - 1.485 = exact 116.5 cm towel-warmer wall!)
+  DOOR_X1: 1.485, // 0.80 m doorway frame width (1.165 m pier to toilet installation tile face at LEDGE_X = 2.65)
   DOOR_H: 2.1,
-} as const;
+};
 
 /**
  * Full apartment architectural coordinates (meters), updated to exact handwritten measurements:
- *   +X = West -> East (0.00 to 10.08 m interior)
- *   +Z = North -> South (0.00 to 7.05 m interior; main depth Z2 - Z1 = 5.50 m = 3900 + 100 + 1500)
- *   +Y = Floor -> Ceiling (0.00 to 2.68 m)
+ *   +X = West -> East (0.00 to 10.12 m interior)
+ *   +Z = North -> South (-0.325 to 7.05 m interior; main depth Z2 - Z1 = 5.50 m = 3900 + 100 + 1500)
+ *   +Y = Floor -> Ceiling (0.00 to 2.92 m)
  */
 export const APT = {
-  H: ROOM.H, // 2.68 m finished ceiling height
-  EXT_T: 0.36, // Thick exterior structural masonry walls
+  H: ROOM.H, // 2.92 m finished ceiling height
+  EXT_T: 0.5, // Thick 50 cm Stalinist brick exterior walls (deep ~32 cm interior window reveals)
   INT_T: 0.12, // Standard interior partitions (120 mm)
   NICHE_DIVIDER_T: 0.12, // 120 mm thinner partition wall between Fridge & Washing Machine niches
   THIN_T: 0.1, // 100 mm wardrobe/closet partition in Bedroom
 
   // X milestones (West -> East)
-  X0: 0.0, // Bedroom West exterior inner face
-  X1: 3.3, // Bedroom East inner face (blue 3300 mm)
+  X0: -0.02, // Bedroom West exterior inner face (X1 - X0 = 3.32 m = 3320 mm measured width)
+  X1: 3.3, // Bedroom East inner face
   X2: 3.42, // Living Room West inner face (3.30 + 0.12)
-  X_HALL_W: 5.9, // Entry Vestibule West inner wall (exact 2610 mm interior width: 5.90 .. 8.51)
-  X3: 7.2, // Living Room East inner face (3.42 + 1.60 + 1.10 + 1.08 = 7.20; width = 3.78 m)
-  X4: 7.32, // Kitchen West inner face (7.20 + 0.12)
-  X5: 8.32, // Fridge/Washing Machine niche East inner face (7.32 + 1.00 = 8.32; red 100 cm)
-  X6: 8.44, // Bathroom West inner doorway face (8.32 + 0.12 = 8.44; red 120 mm wall)
-  X7: 10.08, // East exterior inner face (Kitchen width 7.32..10.08 = 2.76 m = blue 2760; red 65+130+81)
+  X_HALL_W: 6.02, // Entry Vestibule West inner wall (1110 mm left pier to X_ARCH_L 7.13; interior width 2540 mm: 6.02 .. 8.56)
+  X3: 7.25, // Living Room East inner face (3.42 + 3.83 = 7.25; exact 383 cm measured Living Room width to washing-machine partition!)
+  X4: 7.37, // Kitchen West inner face (7.25 + 0.12)
+  X5: 8.41, // Bathroom West outer wall / Fridge & Washing Machine niche East inner face (X_ARCH_R 8.13 + 0.28 = 8.41)
+  X6: 8.53, // Bathroom West inner doorway face (8.41 + 0.12 = 8.53; 120 mm wall)
+  X7: 10.17, // East exterior inner face (X6 8.53 + 1.64 Bathroom width = 10.17)
 
   // Z milestones (North -> South)
-  Z0: -0.325, // Entry Vestibule North inner face (1475 mm depth + 400 mm archway wall = 1.875 m North of Z1)
+  Z0: -0.325, // Entry Vestibule North inner face (1450 mm depth + 425 mm archway wall = 1.875 m North of Z1)
   Z1: 1.55, // Main North exterior inner face (Bedroom, Living Room, Bathroom North wall)
-  Z_HALL_CLOSET_N: 3.03, // North edge of Hallway washing-machine niche (70 cm deep: 3.03 .. 3.73; 4 cm right of bathroom door jamb 2.99)
-  Z_HALL_S: 3.73, // North face of 12 cm divider wall (3.73..3.85); Fridge niche is exact 60 cm from Z_KIT_N (4.45)
-  Z_BATH_S: 4.31, // Bathroom South inner wall (1.55 + 2.76 = 4.31)
-  Z_KIT_N: 4.45, // Kitchen North inner face under bathroom (4.31 + 0.14 wall; East wall = 2.60 m = red 260)
-  Z_KIT_PORTAL_N: 4.65, // Top of Kitchen–Living Room rounded archway (80 cm archway-side fridge wall from 3.85)
-  Z_KIT_PORTAL_S: 6.73, // Bottom of Kitchen–Living Room rounded archway (2.08 m clear width, 32 cm stub)
-  Z2: 7.05, // South exterior inner face (1.55 + 3.90 + 0.10 + 1.50 = 7.05; 5.50 m main depth)
+  Z_HALL_CLOSET_N: 3.02, // North edge of washing-machine niche on X3..X4 partition (78 cm depth: 3.02 .. 3.80)
+  Z_HALL_S: 3.8, // North face of 12 cm divider wall (3.80..3.92): 76.5 cm from bathroom door jamb 3.035, 78 cm from X4 edge 3.02
+  Z_BATH_S: 4.37, // Bathroom South structural inner wall (1.55 + 2.82 = 4.37; installation tile face at 4.20)
+  Z_KIT_N: 4.51, // Kitchen North inner face under bathroom (4.37 + 0.14 wall; 59 cm fridge alcove from 3.92)
+  Z_KIT_PORTAL_N: 4.69, // Top of Kitchen–Living Room rounded archway (167 cm wall from Z_HALL_CLOSET_N 3.02 -> 4.69)
+  Z_KIT_PORTAL_S: 6.82, // Bottom of Kitchen–Living Room rounded archway (2.13 m clear width, 32 cm stub to Z2 = 7.14)
+  Z2: 7.14, // South exterior inner face (1.55 + 5.59 = 7.14; exact 559 cm measured Living Room length!)
 
-  // Bedroom walk-in closet partition (blue 3900 upper, 1500 lower, 870 right passage!)
-  BED_CLOSET_W: 2.43, // 3.30 - 0.87 = 2.43 m wall leaving exact 870 mm opening
-  BED_CLOSET_Z: 5.5, // 1.55 + 3.90 + 0.05 = 5.50 (1500 mm clear inside closet to Z2 = 7.05)
+  // Bedroom walk-in closet partition (3900 upper, 1590 closet depth, 2450 partition + 870 passage = 3320)
+  BED_CLOSET_W: 2.45, // Measured 2450 mm partition length from X0 (-0.02) to BED_CLOSET_X1 (2.43)
+  BED_CLOSET_X1: 2.43, // World X end of closet partition (X0 + BED_CLOSET_W = 2.43; leaves 870 mm passage to X1 = 3.30)
+  BED_CLOSET_Z: 5.5, // 1.55 + 3.90 + 0.05 = 5.50
 
-  // Bedroom doorway on partition X1..X2 (blue 750 mm from North wall Z1 = 1.55, 850 mm clear opening)
+  // Bedroom doorway on partition X1..X2 (750 mm from North wall Z1 = 1.55, 900 mm door frame width -> exact 3800 mm TV wall to SW riser box at Z2 - 0.14 = 7.00)
   BED_DOOR_Z0: 2.3,
-  BED_DOOR_Z1: 3.15,
+  BED_DOOR_Z1: 3.2,
+  LIV_RISER_W: 0.23, // Living Room SW vertical heating pipe riser box width along X (23 cm wide front face parallel to window wall)
+  LIV_RISER_D: 0.14, // Living Room SW vertical heating pipe riser box depth along Z (14 cm; front face at Z2 - 0.14 = 7.00 -> exact 380 cm TV wall)
 
   // Exterior windows & doors
   // 1) Bedroom West exterior wall: TWO windows separated by a 320 mm masonry pier (per plan!)
@@ -199,36 +202,36 @@ export const APT = {
 
   // 2) Living Room South window + balcony door (blue: 1600 left = 180 pier + 1120 window + 300 pilaster pier;
   //    1100 balcony opening = narrow left fixed sidelight + ~730 mm hinged door leaf + top transom; 1080 right pier)
-  WIN_LIV_X0: 3.6, // X2 (3.42) + 0.18 left pier
-  WIN_LIV_X1: 4.72, // 3.60 + 1.12 = 4.72 (exact 1120 mm window!)
+  WIN_LIV_X0: 3.74, // X2 (3.42) + 0.23 SW pipe riser box + 0.09 flat window pier (32 cm total from TV wall)
+  WIN_LIV_X1: 4.75, // 3.74 + 1.01 = 4.75 (leaves 27 cm pilaster pier to BALC_DOOR_X0 = 5.02)
   BALC_DOOR_X0: 5.02, // X2 (3.42) + 1.60 = 5.02 (0.30 m fluted pilaster pier between window & balcony opening)
   BALC_DOOR_X1: 6.12, // 5.02 + 1.10 = 6.12 (exact 1100 mm balcony block; 7.20 - 6.12 = 1.08 m right pier!)
   BALC_DEPTH: 1.15,
 
-  // 3) Kitchen South window (red: 65 left pier + 130 window + 81 right pier = 276 cm = blue 2760)
-  WIN_KIT_X0: 7.97, // X4 (7.32) + 0.65
-  WIN_KIT_X1: 9.27, // 7.97 + 1.30 = 9.27 (10.08 - 9.27 = 0.81 m right pier!)
+  // 3) Kitchen South window (65 left pier + 130 window + 85 right pier = 280 cm)
+  WIN_KIT_X0: 8.02, // X4 (7.37) + 0.65
+  WIN_KIT_X1: 9.32, // 8.02 + 1.30 = 9.32 (10.17 - 9.32 = 0.85 m right pier!)
 
-  // 4) Entry Vestibule (Room 2 — exact CAD plan: 2610 x 1475 mm, 400 mm archway wall)
-  //    Bottom piers: 1175 mm (left) + 900 mm (archway) + 535 mm (right) = 2610 mm
-  //    East entry door wall: 238 mm (North pier) + 1000 mm (entry door) + 237 mm (South pier) = 1475 mm
+  // 4) Entry Vestibule (Room 2 — measured archway: 1000 mm wide x 425 mm deep; Living side: 3710 + 1000 + 280 to bath)
+  //    Bottom piers inside vestibule: 1110 mm (left) + 1000 mm (archway) + 430 mm (right) = 2540 mm
+  //    East entry door wall: 200 mm (left pier facing door) + 960 mm (entry door) + 290 mm (right pier) = 1450 mm
   VEST_T: 0.2, // 200 mm Entry Vestibule West/North/East walls per CAD plan
-  X_VEST_E: 8.51, // Inner East wall of Entry Vestibule (5.90 + 2.61 = 8.51)
-  X_ARCH_L: 7.075, // Left archway jamb (5.90 + 1.175 = 7.075)
-  X_ARCH_R: 7.975, // Right archway jamb (7.075 + 0.90 = 7.975; 8.51 - 7.975 = 0.535 m right pier)
+  X_VEST_E: 8.56, // Inner East wall of Entry Vestibule (6.02 + 2.54 = 8.56)
+  X_ARCH_L: 7.13, // Left archway jamb (X2 3.42 + 3.71 = 7.13; 6.02 + 1.11 inside vestibule)
+  X_ARCH_R: 8.13, // Right archway jamb (7.13 + 1.00 = 8.13; X5 8.41 - 8.13 = 0.28 m stub to bathroom wall)
   ARCH_H: 2.26, // Rectangular archway header height
-  Z_ARCH_N: 1.15, // Inner (North) face of 400 mm deep archway wall (1.55 - 0.40 = 1.15)
-  ENTRY_DOOR_Z0: -0.087, // Front entry door North jamb (-0.325 + 0.238 = -0.087)
-  ENTRY_DOOR_Z1: 0.913, // Front entry door South jamb (-0.087 + 1.000 = 0.913; 237 mm to Z_ARCH_N)
+  Z_ARCH_N: 1.125, // Inner (North) face of 425 mm deep archway wall (1.55 - 0.425 = 1.125)
+  ENTRY_DOOR_Z0: -0.125, // Front entry door North/left jamb (-0.325 + 0.20 = -0.125)
+  ENTRY_DOOR_Z1: 0.835, // Front entry door South/right jamb (-0.125 + 0.96 = 0.835; 290 mm to Z_ARCH_N = 1.125)
   ENTRY_DOOR_H: 2.1,
-} as const;
+};
 
 // Center of the whole apartment
-export const APT_CENTER: [number, number, number] = [5.04, 1.0, 3.7];
+export const APT_CENTER: [number, number, number] = [5.08, 1.0, 3.74];
 
 // Center of the Bathroom in apartment world coordinates
 export const BATH_WORLD_CENTER: [number, number, number] = [
-  (APT.X6 + APT.X7) * 0.5, // 9.26
+  (APT.X6 + APT.X7) * 0.5, // 9.30
   ROOM.H * 0.44,
   (APT.Z1 + APT.Z_BATH_S) * 0.5, // 2.93
 ];

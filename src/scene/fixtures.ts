@@ -567,40 +567,50 @@ export function createShowerSystem(mats: MaterialLibrary): THREE.Group {
 }
 
 /**
- * 4. Recessed Stainless-Steel Linear Shower Drain (щелевой трап — Photo 5 & 6)
- *    Always visible in both Finished and Photo Stage modes!
+ * 4. Recessed Tile-In Linear Shower Drain (щелевой трап под плитку)
+ *    Center tray is inlaid with matching bathroom terrazzo floor tile surrounded by a crisp perimeter slot.
  */
 export function createLinearDrain(mats: MaterialLibrary): THREE.Group {
   const g = new THREE.Group();
   g.name = 'LinearDrain';
 
-  const len = ROOM.DRAIN_X1 - ROOM.DRAIN_X0; // 0.90 m
+  const len = ROOM.DRAIN_X1 - ROOM.DRAIN_X0;
   const w = ROOM.DRAIN_W; // 0.065 m
   const cx = (ROOM.DRAIN_X0 + ROOM.DRAIN_X1) * 0.5;
   const cz = ROOM.DRAIN_Z;
 
-  // Outer brushed stainless flange frame (slightly proud by 2mm with polygon offset safety)
+  // Ultra-slim outer brushed stainless perimeter rim (4 mm lip)
   const frame = new THREE.Mesh(
-    new THREE.BoxGeometry(len + 0.016, 0.004, w + 0.016),
+    new THREE.BoxGeometry(len + 0.008, 0.003, w + 0.008),
     mats.chromeBrushed
   );
-  frame.position.set(cx, 0.002, cz);
+  frame.position.set(cx, 0.0015, cz);
 
-  // Dark recessed water slot channel
+  // Dark recessed perimeter water drainage slot channel
   const slot = new THREE.Mesh(
-    new THREE.BoxGeometry(len, 0.0045, w),
+    new THREE.BoxGeometry(len, 0.004, w),
     mats.darkMetal
   );
-  slot.position.set(cx, 0.0025, cz);
+  slot.position.set(cx, 0.0022, cz);
 
-  // Removable center brushed-steel / tile-in cover leaving crisp perimeter drainage gap
-  const cover = new THREE.Mesh(
-    new THREE.BoxGeometry(len - 0.016, 0.005, w - 0.018),
-    mats.chromeBrushed
-  );
-  cover.position.set(cx, 0.0032, cz);
+  // Tile-in center strip cut from matching bathroom floor terrazzo tile (leaving ~7-8 mm perimeter drain slot)
+  const tileW = len - 0.014;
+  const tileD = w - 0.016;
+  const tileGeo = new THREE.BoxGeometry(tileW, 0.0048, tileD);
+  const posAttr = tileGeo.attributes.position as THREE.BufferAttribute;
+  const uvAttr = tileGeo.attributes.uv as THREE.BufferAttribute;
+  for (let i = 0; i < posAttr.count; i++) {
+    const vx = cx + posAttr.getX(i);
+    const vz = cz + posAttr.getZ(i) + 0.22;
+    uvAttr.setXY(i, vx / 1.2, vz / 1.2);
+  }
+  uvAttr.needsUpdate = true;
 
-  g.add(frame, slot, cover);
+  const tileInsert = new THREE.Mesh(tileGeo, mats.terrazzoFloor);
+  tileInsert.position.set(cx, 0.0032, cz);
+  tileInsert.receiveShadow = true;
+
+  g.add(frame, slot, tileInsert);
   return g;
 }
 

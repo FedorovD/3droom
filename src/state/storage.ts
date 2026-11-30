@@ -17,6 +17,11 @@ import {
   LightingMode,
   ViewMode,
 } from '../scene/dimensions';
+import {
+  DEFAULT_DEMO_MEASUREMENTS,
+  DemoMeasurements,
+  sanitizeDemoMeasurements,
+} from '../scene/demoMeasurements';
 import { ObjectEditsMap, ObjectEditState } from '../scene/editableObjects';
 import { migrateLegacyVariantId } from '../scene/objectCatalog';
 import {
@@ -80,6 +85,7 @@ export interface PersistedAppState {
   objectEdits: ObjectEditsMap;
   avatarVisible: boolean;
   avatarHeightCm: AvatarHeightCm;
+  demoMeasurements?: DemoMeasurements;
 }
 
 export interface PersistedOrbitPose {
@@ -115,6 +121,7 @@ export const DEFAULT_APP_STATE: PersistedAppState = {
   objectEdits: {},
   avatarVisible: false,
   avatarHeightCm: DEFAULT_AVATAR_HEIGHT_CM,
+  demoMeasurements: { ...DEFAULT_DEMO_MEASUREMENTS },
 };
 
 const VALID_PRESETS = new Set<string>(CAMERA_PRESETS.map((p) => p.id));
@@ -270,6 +277,12 @@ export function sanitizeAppState(
       parsed.avatarHeightCm !== undefined
         ? sanitizeAvatarHeightCm(parsed.avatarHeightCm)
         : base.avatarHeightCm,
+    demoMeasurements:
+      parsed.demoMeasurementsRev === 2 &&
+      parsed.demoMeasurements &&
+      typeof parsed.demoMeasurements === 'object'
+        ? sanitizeDemoMeasurements(parsed.demoMeasurements as Record<string, unknown>)
+        : { ...DEFAULT_DEMO_MEASUREMENTS },
   };
 }
 

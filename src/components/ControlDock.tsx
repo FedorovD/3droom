@@ -54,6 +54,13 @@ import {
   ViewMode,
 } from '../scene/dimensions';
 import {
+  computeDemoAreaM2,
+  countModifiedDemoMeasurements,
+  DemoMeasurementKey,
+  DemoMeasurements,
+} from '../scene/demoMeasurements';
+import { QuickMeasurementsPanel } from './QuickMeasurementsPanel';
+import {
   ALL_EDITABLE_IDS,
   getEditableLabel,
   isPlacedObjectId,
@@ -93,6 +100,10 @@ interface ControlDockProps {
   onSelectApartment: (id: string) => void;
   onCreateApartment: () => void;
   onEditApartment: (project?: CustomApartmentProject) => void;
+  demoMeasurements: DemoMeasurements;
+  onUpdateDemoMeasurement: (key: DemoMeasurementKey, valueM: number) => void;
+  onResetDemoMeasurements: () => void;
+  onQuickUpdateCustomApartment: (nextProject: CustomApartmentProject) => void;
   cameraPresets: ApartmentCameraPreset[];
   vrViewpoints: ApartmentVrViewpoint[];
   activePreset: string;
@@ -158,6 +169,10 @@ export function ControlDock({
   onSelectApartment,
   onCreateApartment,
   onEditApartment,
+  demoMeasurements,
+  onUpdateDemoMeasurement,
+  onResetDemoMeasurements,
+  onQuickUpdateCustomApartment,
   cameraPresets,
   vrViewpoints,
   activePreset,
@@ -223,11 +238,17 @@ export function ControlDock({
   const [openTypeGroup, setOpenTypeGroup] = useState<EditableObjectType | null>(null);
   const [activeCatalogItemId, setActiveCatalogItemId] = useState<string | null>(null);
   const [projectMenuOpen, setProjectMenuOpen] = useState(false);
+  const [quickMeasuresOpen, setQuickMeasuresOpen] = useState(false);
   const [customFurnitureCat, setCustomFurnitureCat] = useState<EditableObjectType>('sofa');
   const projectMenuRef = useRef<HTMLDivElement | null>(null);
 
   const isCustomApartment = Boolean(activeApartment);
   const activeAptBounds = activeApartment ? computeApartmentBounds(activeApartment.rooms) : null;
+  const demoAreaM2 = computeDemoAreaM2(demoMeasurements);
+  const showQuickMeasuresButton = false;
+  const modifiedDemoMeasuresCount = isCustomApartment
+    ? 0
+    : countModifiedDemoMeasurements(demoMeasurements);
 
   useEffect(() => {
     if (!projectMenuOpen) return;
@@ -352,7 +373,13 @@ export function ControlDock({
           {/* Active Apartment Dropdown Trigger */}
           <button
             type="button"
-            onClick={() => setProjectMenuOpen((v) => !v)}
+            onClick={() => {
+              setProjectMenuOpen((v) => {
+                const next = !v;
+                if (next) setQuickMeasuresOpen(false);
+                return next;
+              });
+            }}
             aria-expanded={projectMenuOpen}
             className="flex max-w-[210px] items-center gap-2 border border-white/12 bg-[#171918]/95 px-2.5 py-2 text-left shadow-2xl transition-colors hover:border-white/25 hover:bg-[#1e2220] sm:max-w-[265px]"
           >
@@ -360,7 +387,7 @@ export function ControlDock({
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1.5">
                 <span className="truncate text-[11px] font-semibold tracking-tight text-[#f0efec] sm:text-xs">
-                  {activeApartment ? activeApartment.name : 'Демо-план · 55.2 м²'}
+                  {activeApartment ? activeApartment.name : `Демо-план · ${demoAreaM2.toFixed(1)} м²`}
                 </span>
                 {!activeApartment && (
                   <span className="shrink-0 border border-[#7a9181]/50 bg-[#1e2922] px-1 py-0.5 text-[8.5px] font-semibold tracking-wider text-[#a9cbb3] uppercase">
@@ -381,11 +408,54 @@ export function ControlDock({
             )}
           </button>
 
+          {/* Quick Measurements Table Toggle (hidden on main bar) */}
+          {showQuickMeasuresButton && (
+            <button
+              type="button"
+              onClick={() => {
+                setQuickMeasuresOpen((v) => {
+                  const next = !v;
+                  if (next) setProjectMenuOpen(false);
+                  return next;
+                });
+              }}
+              aria-expanded={quickMeasuresOpen}
+              title="Быстрые замеры: таблица длин стен и простенков с редактированием в метрах"
+              className={`flex items-center gap-1.5 border px-2.5 py-2.5 text-[11px] font-medium shadow-2xl transition-colors sm:text-xs ${
+                quickMeasuresOpen
+                  ? 'border-[#8fa896] bg-[#7a9181] text-[#111412]'
+                  : modifiedDemoMeasuresCount > 0
+                    ? 'border-[#7a9181]/65 bg-[#1e2821]/96 text-[#dcebe0] hover:border-[#8fa896] hover:bg-[#27362c]'
+                    : 'border-white/14 bg-[#171918]/95 text-[#e4e2db] hover:border-[#7a9181]/70 hover:bg-[#212724] hover:text-white'
+              }`}
+            >
+              <Ruler
+                className={`h-3.5 w-3.5 ${
+                  quickMeasuresOpen ? 'text-[#111412]' : 'text-[#9cb8a4]'
+                }`}
+              />
+              <span className="hidden sm:inline">Быстрые замеры</span>
+              <span className="sm:hidden">Замеры</span>
+              {modifiedDemoMeasuresCount > 0 && (
+                <span
+                  className={`font-mono-nums px-1 text-[9.5px] font-semibold ${
+                    quickMeasuresOpen
+                      ? 'bg-[#111412]/15 text-[#111412]'
+                      : 'bg-[#7a9181]/25 text-[#c7e2cf]'
+                  }`}
+                >
+                  {modifiedDemoMeasuresCount}
+                </span>
+              )}
+            </button>
+          )}
+
           {/* Create New Apartment Button */}
           <button
             type="button"
             onClick={() => {
               setProjectMenuOpen(false);
+              setQuickMeasuresOpen(false);
               onCreateApartment();
             }}
             title="Создать новый план по картинке или шаблону"
@@ -402,6 +472,7 @@ export function ControlDock({
               type="button"
               onClick={() => {
                 setProjectMenuOpen(false);
+                setQuickMeasuresOpen(false);
                 onEditApartment(activeApartment);
               }}
               title="Редактировать комнаты, размеры, двери и окна на 2D-плане"
@@ -412,6 +483,18 @@ export function ControlDock({
             </button>
           )}
         </div>
+
+        {/* Quick Measurements Inline Table Panel */}
+        {quickMeasuresOpen && (
+          <QuickMeasurementsPanel
+            activeApartment={activeApartment}
+            demoMeasurements={demoMeasurements}
+            onUpdateDemoMeasurement={onUpdateDemoMeasurement}
+            onResetDemoMeasurements={onResetDemoMeasurements}
+            onUpdateCustomApartment={onQuickUpdateCustomApartment}
+            onClose={() => setQuickMeasuresOpen(false)}
+          />
+        )}
 
         {/* Project Switcher Dropdown */}
         {projectMenuOpen && (
@@ -433,7 +516,7 @@ export function ControlDock({
             >
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5 text-xs font-semibold">
-                  <span>Демо-план · 55.2 м²</span>
+                  <span>Демо-план · {demoAreaM2.toFixed(1)} м²</span>
                   <span className="border border-[#7a9181]/50 bg-[#1e2922] px-1 text-[8.5px] text-[#a9cbb3] uppercase">
                     Демо
                   </span>
