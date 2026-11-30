@@ -2197,13 +2197,16 @@ export function BathroomViewport({
       return normalized;
     };
 
+    const getSelectionBoundsTarget = (obj: THREE.Object3D): THREE.Object3D =>
+      (obj.userData?.variantModelGroup as THREE.Object3D | undefined) ?? obj;
+
     const syncSelectionHighlight = () => {
       const activeObj = getActiveEditableObject(selectedIdRef.current);
       if (!activeObj) {
         selectionHelper.visible = false;
         return;
       }
-      selectionBox.setFromObject(activeObj);
+      selectionBox.setFromObject(getSelectionBoundsTarget(activeObj));
       if (selectionBox.isEmpty()) {
         selectionHelper.visible = false;
         return;
@@ -2224,7 +2227,7 @@ export function BathroomViewport({
         el.style.pointerEvents = 'none';
         return;
       }
-      selectionBox.setFromObject(activeObj);
+      selectionBox.setFromObject(getSelectionBoundsTarget(activeObj));
       if (selectionBox.isEmpty()) {
         el.style.opacity = '0';
         el.style.pointerEvents = 'none';
@@ -2551,7 +2554,7 @@ export function BathroomViewport({
       }
 
       if (!grabPoint) {
-        selectionBox.setFromObject(activeObj);
+        selectionBox.setFromObject(getSelectionBoundsTarget(activeObj));
         if (!selectionBox.isEmpty()) {
           _expandedHitBox.copy(selectionBox).expandByScalar(0.09);
           if (_raycaster.ray.intersectBox(_expandedHitBox, _boxHit)) {
@@ -3977,19 +3980,19 @@ export function BathroomViewport({
                       <div className="flex items-center gap-1">
                         <button
                           type="button"
-                          onClick={() => nudgeSelectedRef.current?.(0, -0.05, 0)}
+                          onClick={(e) => nudgeSelectedRef.current?.(0, e.shiftKey ? -0.01 : -0.05, 0)}
                           className="flex h-5 w-5 items-center justify-center bg-[#222624] text-[#d4d2cb] hover:bg-[#303532] hover:text-white"
-                          title="Опустить на 5 см"
-                          aria-label="Опустить на 5 см"
+                          title="Опустить на 5 см (Shift — 1 см)"
+                          aria-label="Опустить по высоте"
                         >
                           <ArrowDown className="h-3 w-3" />
                         </button>
                         <button
                           type="button"
-                          onClick={() => nudgeSelectedRef.current?.(0, 0.05, 0)}
+                          onClick={(e) => nudgeSelectedRef.current?.(0, e.shiftKey ? 0.01 : 0.05, 0)}
                           className="flex h-5 w-5 items-center justify-center bg-[#222624] text-[#d4d2cb] hover:bg-[#303532] hover:text-white"
-                          title="Поднять на 5 см"
-                          aria-label="Поднять на 5 см"
+                          title="Поднять на 5 см (Shift — 1 см)"
+                          aria-label="Поднять по высоте"
                         >
                           <ArrowUp className="h-3 w-3" />
                         </button>
@@ -3998,7 +4001,8 @@ export function BathroomViewport({
                   )}
                 </div>
                 <p className="text-[10px] leading-tight text-[#a3a19a]">
-                  Колесо мыши — поворот на 15° (Shift — 5°) · Перетаскивание и стрелки — сдвиг
+                  Колесо — поворот на 15° (Shift — 5°) · Перетаскивание и стрелки — сдвиг
+                  {selectedObj.axes === 'xyz' ? ' (Shift — высота)' : ''}
                 </p>
               </div>
             )}

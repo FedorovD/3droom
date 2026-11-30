@@ -140,7 +140,7 @@ export function markEditable<T extends THREE.Object3D>(
   obj: T,
   id: string,
   label: string,
-  axes: EditableMoveAxes = 'xz'
+  axes: EditableMoveAxes = 'xyz'
 ): T {
   const type = getEditableType(id);
   obj.userData.editableId = id;
@@ -619,15 +619,7 @@ export function applyObjectEdits(
 
       let objs = index.get(id);
       let group: THREE.Group;
-      const axes: EditableMoveAxes =
-        spec.type === 'art' ||
-        spec.type === 'mirror' ||
-        spec.type === 'lighting' ||
-        spec.type === 'decor' ||
-        spec.type === 'textile' ||
-        spec.type === 'media_decor'
-          ? 'xyz'
-          : 'xz';
+      const axes: EditableMoveAxes = 'xyz';
 
       if (!objs || objs.length === 0) {
         group = new THREE.Group();

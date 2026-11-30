@@ -1273,7 +1273,8 @@ function buildApartmentDimensions(): {
   ); // Living window
   addX(APT.WIN_LIV_X1, APT.BALC_DOOR_X0, APT.Z2 - 0.14, 'window'); // Pilaster pier
   addX(APT.BALC_DOOR_X0, APT.BALC_DOOR_X1, APT.Z2 - 0.14, 'door', 'балк. 110'); // 110 см Balcony block
-  addX(APT.BALC_DOOR_X1, APT.X3, APT.Z2 - 0.14, 'window'); // 108 см Right pier -> Kitchen wall
+  addX(APT.BALC_DOOR_X1, APT.X3 - APT.LIV_SE_RISER_W, APT.Z2 - 0.14, 'window'); // 79.5 см Flat wall left of balcony door -> SE pipe box
+  addX(APT.X3 - APT.LIV_SE_RISER_W, APT.X3, APT.Z2 - APT.LIV_SE_RISER_D - 0.08, 'wall'); // 30.5 см SE pipe riser box width -> Kitchen wall
 
   // East partition (Living Room <-> Hallway / Kitchen rounded portal)
   addZ(
@@ -2471,10 +2472,11 @@ export function buildApartmentShell(
   southExtGroup.add(
     makeWhiteWall(APT.BALC_DOOR_X1, APT.WIN_KIT_X0, 0, H, APT.Z2, APT.Z2 + ET, mats)
   );
-  // 4a) Living Room South-East matching vertical riser box (со стороны двери на балкон, угол арки: 12 x 14 cm, floor-to-ceiling)
-  const seRiserBoxW = 0.12;
+  // 4a) Living Room South-East wide vertical pipe riser box (короб стояка слева от балкона, угол арки: 30.5 x 13 cm, floor-to-ceiling)
+  const seRiserBoxW = APT.LIV_SE_RISER_W;
+  const seRiserBoxD = APT.LIV_SE_RISER_D;
   southExtGroup.add(
-    makeWhiteWall(APT.X3 - seRiserBoxW, APT.X3, 0, H, APT.Z2 - livRiserBoxD, APT.Z2, mats)
+    makeWhiteWall(APT.X3 - seRiserBoxW, APT.X3, 0, H, APT.Z2 - seRiserBoxD, APT.Z2, mats)
   );
   // 5) Under Kitchen Window — recessed radiator niche
   southExtGroup.add(
@@ -2660,10 +2662,10 @@ export function buildApartmentShell(
   const archWallZ0 = APT.Z_HALL_CLOSET_N; // 3.03
   const archOpenZ0 = APT.Z_KIT_PORTAL_N; // 4.65
   const archOpenZ1 = APT.Z_KIT_PORTAL_S; // 6.73 (2.08 m clear archway)
-  const archWallZ1 = APT.Z2; // 7.05 (32 cm stub)
-  const archTopY = H - 0.36; // Flat horizontal crown leaving ~36 cm plaster header below 2.92 m ceiling
+  const archWallZ1 = APT.Z2; // 7.14 (32 cm stub)
+  const archTopY = H - 0.21; // Flat horizontal crown at 2.71 m (+15 cm higher, leaving ~21 cm plaster header below 2.92 m ceiling)
   const archRadius = 0.42; // Smooth 42 cm quarter-circle rounded shoulders matching photo proportions
-  const archSpringY = archTopY - archRadius; // 1.98 m straight jamb height
+  const archSpringY = archTopY - archRadius; // 2.29 m straight jamb height
 
   const kitchenArchShape = new THREE.Shape();
   kitchenArchShape.moveTo(archWallZ0, 0);

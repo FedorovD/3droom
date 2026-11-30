@@ -188,6 +188,8 @@ export const APT = {
   BED_DOOR_Z1: 3.2,
   LIV_RISER_W: 0.23, // Living Room SW vertical heating pipe riser box width along X (23 cm wide front face parallel to window wall)
   LIV_RISER_D: 0.14, // Living Room SW vertical heating pipe riser box depth along Z (14 cm; front face at Z2 - 0.14 = 7.00 -> exact 380 cm TV wall)
+  LIV_SE_RISER_W: 0.305, // Living Room SE vertical pipe riser box width along X (30.5 cm to archway partition wall X3)
+  LIV_SE_RISER_D: 0.13, // Living Room SE vertical pipe riser box depth along Z (13 cm projection into room from South wall Z2)
 
   // Exterior windows & doors
   // 1) Bedroom West exterior wall: TWO windows separated by a 320 mm masonry pier (per plan!)
@@ -200,12 +202,12 @@ export const APT = {
   WIN_SILL_Y: 0.85,
   WIN_TOP_Y: 2.46,
 
-  // 2) Living Room South window + balcony door (blue: 1600 left = 180 pier + 1120 window + 300 pilaster pier;
-  //    1100 balcony opening = narrow left fixed sidelight + ~730 mm hinged door leaf + top transom; 1080 right pier)
+  // 2) Living Room South window + balcony door (X2 = 3.42 .. X3 = 7.25 = 383 cm total:
+  //    32 SW riser+pier + 101 window + 30 pilaster + 110 balcony door + 79.5 flat wall + 30.5 SE pipe box = 383 cm)
   WIN_LIV_X0: 3.74, // X2 (3.42) + 0.23 SW pipe riser box + 0.09 flat window pier (32 cm total from TV wall)
-  WIN_LIV_X1: 4.75, // 3.74 + 1.01 = 4.75 (leaves 27 cm pilaster pier to BALC_DOOR_X0 = 5.02)
-  BALC_DOOR_X0: 5.02, // X2 (3.42) + 1.60 = 5.02 (0.30 m fluted pilaster pier between window & balcony opening)
-  BALC_DOOR_X1: 6.12, // 5.02 + 1.10 = 6.12 (exact 1100 mm balcony block; 7.20 - 6.12 = 1.08 m right pier!)
+  WIN_LIV_X1: 4.75, // 3.74 + 1.01 = 4.75 (leaves exact 30 cm pilaster pier to BALC_DOOR_X0 = 5.05)
+  BALC_DOOR_X0: 5.05, // 4.75 + 0.30 = 5.05 (30 cm fluted pilaster pier between window & balcony opening)
+  BALC_DOOR_X1: 6.15, // 5.05 + 1.10 = 6.15 (110 cm balcony opening; 79.5 cm flat wall to SE riser box + 30.5 cm box = 110 cm to X3 7.25)
   BALC_DEPTH: 1.15,
 
   // 3) Kitchen South window (65 left pier + 130 window + 85 right pier = 280 cm)

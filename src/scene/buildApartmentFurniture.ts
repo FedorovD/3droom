@@ -556,7 +556,7 @@ export function buildApartmentFurniture(
     const w = 2.02;
     const d = 0.30;
     const h = 0.78;
-    const consoleItem = markEditable(new THREE.Group(), 'living_console', 'Консоль в гостиной', 'xz');
+    const consoleItem = markEditable(new THREE.Group(), 'living_console', 'Консоль в гостиной', 'xyz');
     const base = new THREE.Mesh(new THREE.BoxGeometry(w - 0.06, 0.14, d - 0.04), mats.darkMetal);
     base.position.set(cx, 0.07, APT.Z1 + d * 0.5);
     const body = new THREE.Mesh(new THREE.BoxGeometry(w, h - 0.16, d), cashmereFrontMat);
@@ -613,7 +613,7 @@ export function buildApartmentFurniture(
     const rugMat = style === 'graphite_mod' ? rugGreyMat : rugWarmMat;
 
     // Woven area rug centered between TV & Sofa
-    const rugItem = markEditable(new THREE.Group(), 'living_rug', 'Ковёр в гостиной', 'xz');
+    const rugItem = markEditable(new THREE.Group(), 'living_rug', 'Ковёр в гостиной', 'xyz');
     const rug = new THREE.Mesh(new THREE.BoxGeometry(2.35, 0.012, 3.25), rugMat);
     rug.position.set(5.38, 0.006, 4.72);
     rug.receiveShadow = true;
@@ -621,7 +621,7 @@ export function buildApartmentFurniture(
     g.add(rugItem);
 
     // L-shaped sectional backed toward East (back at X = 6.92, leaving clear flow around archway & 87 cm South passage)
-    const sofaItem = markEditable(new THREE.Group(), 'sofa_main', 'Диван', 'xz');
+    const sofaItem = markEditable(new THREE.Group(), 'sofa_main', 'Диван', 'xyz');
     const backX = 6.92;
     const zStart = 3.12;
     const zEnd = 6.18; // 3.06 m total width (matches 3150 mm plan)
@@ -682,7 +682,7 @@ export function buildApartmentFurniture(
     g.add(sofaItem);
 
     // Designer Coffee Table centered in front of the sofa (X = 4.92, Z = 4.42)
-    const tableItem = markEditable(new THREE.Group(), 'coffee_table', 'Журнальный столик', 'xz');
+    const tableItem = markEditable(new THREE.Group(), 'coffee_table', 'Журнальный столик', 'xyz');
     const tableCx = 4.92;
     const tableCz = 4.42;
     if (style === 'boucle_l') {
@@ -736,7 +736,7 @@ export function buildApartmentFurniture(
     g.add(tableItem);
 
     // Floor lamp next to North armrest
-    const lampItem = markEditable(new THREE.Group(), 'floor_lamp', 'Торшер', 'xz');
+    const lampItem = markEditable(new THREE.Group(), 'floor_lamp', 'Торшер', 'xyz');
     const lampX = 6.56;
     const lampZ = 2.86;
     const lampBase = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 0.025, 20), mats.darkMetal);
@@ -791,7 +791,7 @@ export function buildApartmentFurniture(
       style === 'graphite_stone' ? lightQuartzMat : lightQuartzMat;
 
     // A) Built-in Refrigerator + Pantry Tall Column inside exact 60 cm Fridge Alcove (X = 7.34..8.30, Z = 3.87..4.44)
-    const fridgeItem = markEditable(new THREE.Group(), 'kitchen_fridge', 'Шкаф с холодильником', 'xz');
+    const fridgeItem = markEditable(new THREE.Group(), 'kitchen_fridge', 'Шкаф с холодильником', 'xyz');
     const fridgeZ0 = APT.Z_HALL_S + APT.NICHE_DIVIDER_T + 0.02; // 3.87
     const fridgeZ1 = APT.Z_KIT_N - 0.01; // 4.44
     const fridgeD = fridgeZ1 - fridgeZ0; // 0.57
@@ -827,7 +827,7 @@ export function buildApartmentFurniture(
     // B) L-Shaped Corner Kitchen:
     //    - Main East-wall run (depth 60 cm: X = 9.48..10.08, Z = 4.46..7.04)
     //    - Slimmer North-wall corner return wing up to fridge alcove (depth 40 cm: X = 8.33..9.48, Z = 4.46..4.86)
-    const kitchenLowerItem = markEditable(new THREE.Group(), 'kitchen_lower', 'Нижний ряд кухни', 'xz');
+    const kitchenLowerItem = markEditable(new THREE.Group(), 'kitchen_lower', 'Нижний ряд кухни', 'xyz');
     const runZ0 = APT.Z_KIT_N + 0.01; // 4.46
     const runZ1 = APT.Z2 - 0.01; // 7.04
     const runLen = runZ1 - runZ0; // 2.58
@@ -1110,7 +1110,7 @@ export function buildApartmentFurniture(
           ? oliveVelvetMat
           : graphiteFabricMat;
 
-    const diningTableItem = markEditable(new THREE.Group(), 'dining_table', 'Обеденный стол', 'xz');
+    const diningTableItem = markEditable(new THREE.Group(), 'dining_table', 'Обеденный стол', 'xyz');
     const tblTop = new THREE.Mesh(new THREE.CylinderGeometry(0.43, 0.43, 0.032, 32), tblTopMat);
     tblTop.position.set(tblX, tblH - 0.016, tblZ);
     tblTop.castShadow = true;
@@ -1131,7 +1131,7 @@ export function buildApartmentFurniture(
         createDiningChair(chairSeatMat, tblLegMat),
         `dining_chair_${idx + 1}`,
         `Стул ${idx + 1}`,
-        'xz'
+        'xyz'
       );
       const dist = 0.58;
       chair.position.set(tblX + Math.sin(ang) * dist, 0, tblZ + Math.cos(ang) * dist);
@@ -1217,7 +1217,7 @@ export function buildApartmentFurniture(
     const headZ = closetNorthZ - 0.06; // 5.39 m
 
     // Soft bedroom woven rug under bed
-    const bedRugItem = markEditable(new THREE.Group(), 'bed_rug', 'Ковёр в спальне', 'xz');
+    const bedRugItem = markEditable(new THREE.Group(), 'bed_rug', 'Ковёр в спальне', 'xyz');
     const bedRug = new THREE.Mesh(
       new THREE.BoxGeometry(2.26, 0.012, 2.28),
       style === 'modern_boucle' ? rugGreyMat : rugWarmMat
@@ -1228,7 +1228,7 @@ export function buildApartmentFurniture(
     g.add(bedRugItem);
 
     // Bed assembly
-    const bedItem = markEditable(new THREE.Group(), 'bed_main', 'Кровать', 'xz');
+    const bedItem = markEditable(new THREE.Group(), 'bed_main', 'Кровать', 'xyz');
     const headboard = makeRoundedBox(bedW + 0.14, 1.08, 0.10, 0.04, frameMat);
     headboard.position.set(bedCx, 0.58, headZ);
     bedItem.add(headboard);
@@ -1262,7 +1262,7 @@ export function buildApartmentFurniture(
       [2.29, 0.40, 'nightstand_r', 'Тумба (правая)', 'bed_sconce_r', 'Бра (правое)'],
     ];
     for (const [nx, nw, nsId, nsLabel, sconceId, sconceLabel] of nsSpecs) {
-      const nsItem = markEditable(new THREE.Group(), nsId, nsLabel, 'xz');
+      const nsItem = markEditable(new THREE.Group(), nsId, nsLabel, 'xyz');
       const ns = new THREE.Mesh(new THREE.BoxGeometry(nw, 0.24, 0.36), woodCaseMat);
       ns.position.set(nx, 0.36, closetNorthZ - 0.19);
       ns.castShadow = true;
@@ -1288,7 +1288,7 @@ export function buildApartmentFurniture(
     }
 
     // B) North-West Study Desk (PDF: 1500 x 600 mm -> X = 0.08..1.56, Z = 1.56..2.16)
-    const deskItem = markEditable(new THREE.Group(), 'study_desk', 'Письменный стол', 'xz');
+    const deskItem = markEditable(new THREE.Group(), 'study_desk', 'Письменный стол', 'xyz');
     const deskW = 1.48;
     const deskD = 0.60;
     const deskCx = 0.82;
@@ -1322,14 +1322,14 @@ export function buildApartmentFurniture(
       ),
       'desk_chair',
       'Стул рабочий',
-      'xz'
+      'xyz'
     );
     deskChair.position.set(deskCx, 0, deskCz + 0.44);
     deskChair.rotation.y = Math.PI;
     g.add(deskChair);
 
     // C) North-East Dresser / Chest of Drawers (PDF: 1300 mm -> X = 1.74..3.02, Z = 1.56..1.98)
-    const dresserItem = markEditable(new THREE.Group(), 'bedroom_dresser', 'Комод', 'xz');
+    const dresserItem = markEditable(new THREE.Group(), 'bedroom_dresser', 'Комод', 'xyz');
     const dresW = 1.28;
     const dresD = 0.42;
     const dresH = 0.84;
@@ -1349,7 +1349,7 @@ export function buildApartmentFurniture(
     g.add(bedArt);
 
     // D) Walk-in Closet Built-in Wardrobe System (PDF: 2200 x 600 mm along South face of closet partition)
-    const closetItem = markEditable(new THREE.Group(), 'closet_wardrobe', 'Гардеробная система', 'xz');
+    const closetItem = markEditable(new THREE.Group(), 'closet_wardrobe', 'Гардеробная система', 'xyz');
     const clW = 2.18;
     const clD = 0.56;
     const clH = 2.52;
@@ -1403,7 +1403,7 @@ export function buildApartmentFurniture(
   entryGroup.visible = false;
   {
     // Built-in floor-to-ceiling wardrobe along West wall of Entry Vestibule (X = 5.91..6.51, Z = -0.31..1.14)
-    const entryWardItem = markEditable(new THREE.Group(), 'entry_wardrobe', 'Шкаф в прихожей', 'xz');
+    const entryWardItem = markEditable(new THREE.Group(), 'entry_wardrobe', 'Шкаф в прихожей', 'xyz');
     const wD = 0.60;
     const wZ0 = APT.Z0 + 0.01;
     const wZ1 = APT.Z_ARCH_N - 0.01;
@@ -1447,7 +1447,7 @@ export function buildApartmentFurniture(
     entryGroup.add(entryConsoleItem);
 
     // Soft round bouclé entry pouf ("пуф")
-    const entryPoufItem = markEditable(new THREE.Group(), 'entry_pouf', 'Пуф в прихожей', 'xz');
+    const entryPoufItem = markEditable(new THREE.Group(), 'entry_pouf', 'Пуф в прихожей', 'xyz');
     const poufBase = new THREE.Mesh(new THREE.CylinderGeometry(0.20, 0.21, 0.04, 24), brassMat);
     poufBase.position.set(mirrorX + 0.04, 0.02, APT.Z0 + 0.42);
     const poufBody = new THREE.Mesh(new THREE.CylinderGeometry(0.215, 0.215, 0.40, 24), boucleMat);
