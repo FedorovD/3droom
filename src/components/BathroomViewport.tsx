@@ -272,6 +272,7 @@ export function BathroomViewport({
   // Mutable refs so React state updates never recreate the WebGL context
   const controllerRef = useRef<BathroomSceneController | null>(null);
   const viewModeRef = useRef<ViewMode>(viewMode);
+  const dimensionModeRef = useRef<DimensionMode>(dimensionMode);
   const activePresetRef = useRef<string>(activePreset);
   const walkModeRef = useRef<boolean>(walkMode);
   const onRoomChangeRef = useRef(onCurrentRoomChange);
@@ -485,9 +486,13 @@ export function BathroomViewport({
     return () => cancelAnimationFrame(raf);
   }, [objectEdits, catalogVersion]);
 
-  // Sync 3D dimensions overlay (off / basic / detailed)
+  // Sync 3D dimensions overlay & interactive wall hover (off / on)
   useEffect(() => {
+    dimensionModeRef.current = dimensionMode;
     controllerRef.current?.setDimensionMode(dimensionMode);
+    if (dimensionMode === 'off') {
+      controllerRef.current?.wallHover.clearHover();
+    }
     requestRenderRef.current?.();
   }, [dimensionMode]);
 
@@ -1936,6 +1941,7 @@ export function BathroomViewport({
         xrLastTime = performance.now();
         gyroController.stop();
         controls.enabled = false;
+        bathroom.wallHover.clearHover();
 
         renderer.xr.enabled = true;
         renderer.xr.setFramebufferScaleFactor(xrScale);
@@ -2057,6 +2063,9 @@ export function BathroomViewport({
     // Cancel any scripted camera transition immediately when user interacts
     const onControlStart = () => {
       transitionRef.current.active = false;
+      if (bathroom.wallHover.clearHover()) {
+        requestRender();
+      }
     };
     controls.addEventListener('start', onControlStart);
 
@@ -2352,8 +2361,10 @@ export function BathroomViewport({
     };
 
     const applyPickedEditable = (picked: THREE.Object3D | null) => {
-      // Cancel any pending Walk Mode click-to-walk target triggered by double-click/double-tap
+      // Cancel any pending Walk Mode click-to-walk target & momentum triggered by double-click/double-tap
       walkState.clickTarget = null;
+      walkState.vx = 0;
+      walkState.vz = 0;
       walkMarker.visible = false;
 
       if (picked) {
@@ -2396,6 +2407,7 @@ export function BathroomViewport({
       lastTapY: 0,
       lastTapObjId: null as string | null,
       lastSelectActionTime: 0,
+      suppressWalkEvent: null as PointerEvent | null,
     };
 
     const onTapPointerDown = (e: PointerEvent) => {
@@ -2481,8 +2493,13 @@ export function BathroomViewport({
         tapState.lastTapTime = 0;
         tapState.lastTapObjId = null;
         tapState.lastSelectActionTime = now;
+        tapState.suppressWalkEvent = e;
         applyPickedEditable(picked);
       } else {
+        if (pickedId) {
+          // Clicking an editable 3D object should not start walking into it (especially before the 2nd click)
+          tapState.suppressWalkEvent = e;
+        }
         tapState.lastTapTime = now;
         tapState.lastTapX = e.clientX;
         tapState.lastTapY = e.clientY;
@@ -2646,6 +2663,9 @@ export function BathroomViewport({
           onMoveObjectRef.current(objDragState.editableId, [...objDragState.currentOffset]);
         }
       }
+      if (bathroom.wallHover.clearHover()) {
+        requestRender();
+      }
     };
 
     // Keyboard: Esc exits move mode / deselects; Arrow keys nudge selected object in Move Mode
@@ -2792,8 +2812,21 @@ export function BathroomViewport({
       walkState.pointerId = null;
       domEl.releasePointerCapture?.(e.pointerId);
 
-      // Quick tap / click on floor -> walk smoothly to that spot
-      if (allowClickWalk && walkModeRef.current && !walkState.dragMoved && !moveModeRef.current) {
+      // Quick tap / click on empty floor -> walk smoothly to that spot
+      // Suppress when clicking/double-clicking an editable 3D object so opening the object menu never moves the camera
+      const suppressClickWalk =
+        tapState.suppressWalkEvent === e ||
+        performance.now() - tapState.lastSelectActionTime < 260;
+      if (tapState.suppressWalkEvent === e) {
+        tapState.suppressWalkEvent = null;
+      }
+      if (
+        allowClickWalk &&
+        !suppressClickWalk &&
+        walkModeRef.current &&
+        !walkState.dragMoved &&
+        !moveModeRef.current
+      ) {
         const rect = domEl.getBoundingClientRect();
         _ndc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
         _ndc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
@@ -2863,6 +2896,54 @@ export function BathroomViewport({
       requestRender();
     };
 
+    // Real-time 3D Wall Hover Dimension Visualizer (throttled raycast on lightweight proxy boxes)
+    const wallHoverNdc = new THREE.Vector2();
+    let lastWallHoverMs = 0;
+    const onWallHoverPointerMove = (e: PointerEvent) => {
+      if (e.pointerType === 'touch') return;
+      if (
+        dimensionModeRef.current === 'off' ||
+        xrPresenting ||
+        vrPanoModeRef.current ||
+        objDragState.active ||
+        moveModeRef.current ||
+        walkState.isDragging ||
+        panoState.isDragging ||
+        e.buttons !== 0
+      ) {
+        if (bathroom.wallHover.clearHover()) {
+          requestRender();
+        }
+        return;
+      }
+
+      const now = performance.now();
+      if (now - lastWallHoverMs < 32) return;
+      lastWallHoverMs = now;
+
+      const rect = domEl.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      wallHoverNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      wallHoverNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+
+      if (
+        bathroom.wallHover.updateHoverFromNdc(
+          wallHoverNdc,
+          camera,
+          viewModeRef.current,
+          walkModeRef.current
+        )
+      ) {
+        requestRender();
+      }
+    };
+
+    const onWallHoverPointerLeave = () => {
+      if (bathroom.wallHover.clearHover()) {
+        requestRender();
+      }
+    };
+
     window.addEventListener('keydown', onSelectionKeyDown, { capture: true });
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
@@ -2881,6 +2962,8 @@ export function BathroomViewport({
     domEl.addEventListener('pointermove', onPointerMove);
     domEl.addEventListener('pointerup', onPointerUp);
     domEl.addEventListener('pointercancel', onPointerCancel);
+    domEl.addEventListener('pointermove', onWallHoverPointerMove, { passive: true });
+    domEl.addEventListener('pointerleave', onWallHoverPointerLeave);
     domEl.addEventListener('wheel', onWheel, { passive: false });
 
     // WebGL context loss safety
@@ -3161,6 +3244,11 @@ export function BathroomViewport({
           shadowDirtyRef.current = false;
         }
 
+        const hoverAnimating = bathroom.wallHover.updateFrame(camera, dt, isSoftwareGl);
+        if (hoverAnimating && !isSoftwareGl) {
+          needsMoreFrames = true;
+        }
+
         const drawStart = performance.now();
         renderer.render(bathroom.scene, camera);
         recordFrameFps(now, drawStart);
@@ -3274,6 +3362,8 @@ export function BathroomViewport({
       domEl.removeEventListener('pointermove', onPointerMove);
       domEl.removeEventListener('pointerup', onPointerUp);
       domEl.removeEventListener('pointercancel', onPointerCancel);
+      domEl.removeEventListener('pointermove', onWallHoverPointerMove);
+      domEl.removeEventListener('pointerleave', onWallHoverPointerLeave);
       domEl.removeEventListener('wheel', onWheel);
       controls.removeEventListener('start', onControlStart);
       controls.removeEventListener('change', onControlChange);

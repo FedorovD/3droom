@@ -2176,23 +2176,20 @@ export function ControlDock({
                   </button>
                 </div>
 
-                {/* 3D Dimensions 3-State Cycle Toggle (Off -> Basic -> Detailed) */}
+                {/* 3D Dimensions 2-State Toggle (Off / On: basic lines + interactive wall hover) */}
                 <button
                   type="button"
                   onClick={onCycleDimensions}
-                  title="Размеры: выкл → основные → все линейки"
+                  aria-pressed={dimensionMode !== 'off'}
+                  title="Размеры: вкл/выкл (основные линейки и замер стен при наведении)"
                   className={`flex shrink-0 items-center gap-1.5 px-2 py-1.5 text-[11px] font-medium whitespace-nowrap transition-colors sm:px-2.5 sm:text-xs ${
-                    dimensionMode === 'detailed'
-                      ? 'bg-[#c9b482] text-[#141310]'
-                      : dimensionMode === 'basic'
-                        ? 'bg-[#7a9181] text-[#111412]'
-                        : 'bg-[#222524] text-[#d1cfc8] hover:bg-[#2c302e] hover:text-white'
+                    dimensionMode !== 'off'
+                      ? 'bg-[#7a9181] text-[#111412]'
+                      : 'bg-[#222524] text-[#d1cfc8] hover:bg-[#2c302e] hover:text-white'
                   }`}
                 >
                   <Ruler className="h-3.5 w-3.5" />
-                  <span>
-                    {dimensionMode === 'detailed' ? 'Все размеры' : 'Размеры'}
-                  </span>
+                  <span>Размеры</span>
                 </button>
 
                 {/* Scale Human Avatar Toggle (160-190 cm + VR hands/footprint) */}

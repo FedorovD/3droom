@@ -943,9 +943,7 @@ export default function App() {
   }, []);
 
   const handleCycleDimensions = useCallback(() => {
-    setDimensionMode((prev) =>
-      prev === 'off' ? 'basic' : prev === 'basic' ? 'detailed' : 'off'
-    );
+    setDimensionMode((prev) => (prev === 'off' ? 'basic' : 'off'));
   }, []);
 
   const handleSelectPreset = useCallback(

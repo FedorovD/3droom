@@ -23,6 +23,13 @@ import { mergeStaticMeshes } from './mergeStaticMeshes';
 export interface ApartmentShellHandle {
   group: THREE.Group;
   dimensionsGroup: THREE.Group;
+  cutawayGroups: {
+    north: THREE.Group;
+    south: THREE.Group;
+    west: THREE.Group;
+    east: THREE.Group;
+    balcony: THREE.Group;
+  };
   setDimensionMode: (mode: DimensionMode) => void;
   setLightingMode: (mode: LightingMode) => void;
   setFloorFinish: (finishId: FloorFinishId) => void;
@@ -1346,7 +1353,7 @@ function buildApartmentDimensions(): {
   const setMode = (mode: DimensionMode) => {
     g.visible = mode !== 'off';
     basicGroup.visible = mode !== 'off';
-    detailedGroup.visible = mode === 'detailed';
+    detailedGroup.visible = false;
   };
 
   return { group: g, setMode };
@@ -2842,6 +2849,13 @@ export function buildApartmentShell(
   return {
     group,
     dimensionsGroup,
+    cutawayGroups: {
+      north: northExtGroup,
+      south: southExtGroup,
+      west: westExtGroup,
+      east: eastExtGroup,
+      balcony: balconyGroup,
+    },
     setDimensionMode: dimensionsOverlay.setMode,
     setLightingMode,
     setFloorFinish,

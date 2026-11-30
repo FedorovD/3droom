@@ -34,11 +34,17 @@ import {
   createTowelWarmer,
 } from './fixtures';
 import { createMaterialLibrary, MaterialLibrary } from './textures';
+import {
+  buildDemoWallSegments,
+  createWallHoverVisualizer,
+  WallHoverVisualizer,
+} from './wallHoverDimensions';
 
 export interface BathroomSceneController {
   scene: THREE.Scene;
   materials: MaterialLibrary;
   navigation: SceneNavigationAdapter;
+  wallHover: WallHoverVisualizer;
   setPointLightsEnabled: (enabled: boolean) => void;
   setLightingMode: (mode: LightingMode) => void;
   setFloorFinish: (finishId: FloorFinishId) => void;
@@ -846,6 +852,24 @@ export function buildBathroomScene(
     }
   });
 
+  // Real-time 3D hover wall dimension visualizer (overlay stays dynamic while proxy hit boxes stay frozen)
+  const wallHover = createWallHoverVisualizer(
+    buildDemoWallSegments({
+      north: apartmentShell.cutawayGroups.north,
+      south: apartmentShell.cutawayGroups.south,
+      west: apartmentShell.cutawayGroups.west,
+      east: apartmentShell.cutawayGroups.east,
+      balcony: apartmentShell.cutawayGroups.balcony,
+      bathNorth: leftWallGroup,
+      bathSouth: rightWallGroup,
+      bathEast: backWallGroup,
+      bathWest: frontWallGroup,
+    }),
+    anisotropy
+  );
+  scene.add(wallHover.group);
+  wallHover.hitGroup.updateMatrixWorld(true);
+
   let sceneDisposed = false;
 
   const setObjectEdits = (edits: ObjectEditsMap, callbacks?: ObjectEditsCallbacks) => {
@@ -861,6 +885,7 @@ export function buildBathroomScene(
 
   const dispose = () => {
     sceneDisposed = true;
+    wallHover.dispose();
     editableIndex.forEach((objs) => {
       for (const obj of objs) {
         const prevModel = obj.userData.variantModelGroup as THREE.Group | undefined;
@@ -898,6 +923,7 @@ export function buildBathroomScene(
     scene,
     materials: mats,
     navigation: DEMO_NAVIGATION_ADAPTER,
+    wallHover,
     setLightingMode,
     setPointLightsEnabled,
     setFloorFinish: apartmentShell.setFloorFinish,

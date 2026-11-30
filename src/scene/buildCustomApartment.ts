@@ -25,6 +25,11 @@ import { createObjectVariantMaterialCache } from './objectCatalog';
 import { createMaterialLibrary, MaterialLibrary } from './textures';
 import { disposeVariantModelGroup } from './variantModels';
 import { ColliderBox } from './walkCollision';
+import {
+  createWallHoverVisualizer,
+  WallDimensionSegment,
+  WallOpeningDim,
+} from './wallHoverDimensions';
 
 const EXT_WALL_T = 0.26;
 const INT_WALL_T = 0.12;
@@ -709,6 +714,13 @@ export function buildCustomApartmentScene(
 
   // 2) Walls & Openings
   const wallsOrder: OpeningWall[] = ['north', 'south', 'west', 'east'];
+  const WALL_LABEL_RU: Record<OpeningWall, string> = {
+    north: 'Северная стена',
+    south: 'Южная стена',
+    west: 'Западная стена',
+    east: 'Восточная стена',
+  };
+  const wallHoverSegments: WallDimensionSegment[] = [];
 
   for (const room of rooms) {
     const roomZone: 'main' | 'bedroom' | 'bathroom' =
@@ -727,6 +739,71 @@ export function buildCustomApartmentScene(
             : wall === 'west'
               ? extWestGroup
               : extEastGroup;
+
+      // Register hover dimension segment for this room wall face
+      const isExteriorOnly = intervals.length > 0 && intervals.every((iv) => iv.kind === 'exterior');
+      const isBalconyRailing = room.kind === 'balcony' && isExteriorOnly;
+      const isSharedInteriorWall =
+        room.kind !== 'balcony' &&
+        intervals.some((iv) => iv.kind === 'shared' && iv.neighborRoom?.kind !== 'balcony');
+      const faceInset = isSharedInteriorWall ? INT_WALL_T * 0.5 : 0;
+      const mappedOpenings: WallOpeningDim[] = wallOpenings.map((sp) => ({
+        startM: sp.a,
+        endM: sp.b,
+        kind:
+          sp.opening.kind === 'window'
+            ? 'window'
+            : sp.opening.kind === 'arch'
+              ? 'arch'
+              : 'door',
+        label:
+          sp.opening.kind === 'window'
+            ? 'Окно'
+            : sp.opening.kind === 'arch'
+              ? 'Арка'
+              : sp.opening.kind === 'balcony_door'
+                ? 'Балкон'
+                : sp.opening.kind === 'entry_door'
+                  ? 'Вход'
+                  : 'Дверь',
+      }));
+      const segNormal: [number, number, number] =
+        wall === 'north'
+          ? [0, 0, 1]
+          : wall === 'south'
+            ? [0, 0, -1]
+            : wall === 'west'
+              ? [1, 0, 0]
+              : [-1, 0, 0];
+      const segStart: [number, number, number] =
+        wall === 'north'
+          ? [room.x, 0, room.z + faceInset]
+          : wall === 'south'
+            ? [room.x, 0, room.z + room.depth - faceInset]
+            : wall === 'west'
+              ? [room.x + faceInset, 0, room.z]
+              : [room.x + room.width - faceInset, 0, room.z];
+      const segEnd: [number, number, number] =
+        wall === 'north'
+          ? [room.x + room.width, 0, room.z + faceInset]
+          : wall === 'south'
+            ? [room.x + room.width, 0, room.z + room.depth - faceInset]
+            : wall === 'west'
+              ? [room.x + faceInset, 0, room.z + room.depth]
+              : [room.x + room.width - faceInset, 0, room.z + room.depth];
+
+      wallHoverSegments.push({
+        id: `${room.id}_${wall}`,
+        roomName: room.name,
+        wallName: isBalconyRailing ? 'Ограждение' : WALL_LABEL_RU[wall],
+        start: segStart,
+        end: segEnd,
+        height: isBalconyRailing ? 1.04 : H,
+        normal: segNormal,
+        hitDepth: isExteriorOnly ? EXT_WALL_T : INT_WALL_T * 0.5,
+        cutawayGroup: isExteriorOnly ? extTargetGroup : undefined,
+        openings: mappedOpenings.length > 0 ? mappedOpenings : undefined,
+      });
 
       for (const iv of intervals) {
         // Deduplicate shared interior walls: build shared partition only from the 'south' or 'east' owner
@@ -1043,8 +1120,8 @@ export function buildCustomApartmentScene(
   };
 
   const setDimensionMode = (mode: DimensionMode) => {
-    dimsBasicGroup.visible = mode === 'basic' || mode === 'detailed';
-    dimsDetailedGroup.visible = mode === 'detailed';
+    dimsBasicGroup.visible = mode !== 'off';
+    dimsDetailedGroup.visible = false;
   };
 
   const updateCutaway = (
@@ -1092,6 +1169,10 @@ export function buildCustomApartmentScene(
   const variantMatCache = createObjectVariantMaterialCache(anisotropy);
   const navigation = createCustomNavigationAdapter(rooms, H, colliders);
 
+  const wallHover = createWallHoverVisualizer(wallHoverSegments, anisotropy);
+  scene.add(wallHover.group);
+  wallHover.hitGroup.updateMatrixWorld(true);
+
   let sceneDisposed = false;
 
   const setObjectEdits = (edits: ObjectEditsMap, callbacks?: ObjectEditsCallbacks) => {
@@ -1110,6 +1191,7 @@ export function buildCustomApartmentScene(
 
   const dispose = () => {
     sceneDisposed = true;
+    wallHover.dispose();
     editableIndex.forEach((objs) => {
       for (const obj of objs) {
         const prevModel = obj.userData.variantModelGroup as THREE.Group | undefined;
@@ -1150,6 +1232,7 @@ export function buildCustomApartmentScene(
     scene,
     materials: mats,
     navigation,
+    wallHover,
     setLightingMode,
     setPointLightsEnabled,
     setFloorFinish,

@@ -247,7 +247,10 @@ export function sanitizeAppState(
     lightingMode: pickFromSet(parsed.lightingMode, VALID_LIGHTING_MODES, base.lightingMode),
     floorFinish: pickFromSet(parsed.floorFinish, VALID_FLOOR_FINISHES, base.floorFinish),
     designConfig,
-    dimensionMode: pickFromSet(parsed.dimensionMode, VALID_DIMENSION_MODES, base.dimensionMode),
+    dimensionMode:
+      parsed.dimensionMode === 'detailed'
+        ? 'basic'
+        : pickFromSet(parsed.dimensionMode, VALID_DIMENSION_MODES, base.dimensionMode),
     dockCollapsed:
       typeof parsed.dockCollapsed === 'boolean'
         ? parsed.dockCollapsed
