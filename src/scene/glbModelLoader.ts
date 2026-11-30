@@ -3,6 +3,15 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { GlbStyleOverride, ObjectVariantSpec } from './objectCatalog';
 import { getSlotPlacement } from './variantModels';
 import { isLikelyStaticHosting, resolveGlbModelUrls } from '../state/customCatalog';
+import {
+  downloadGlbFromFirebase,
+  fetchGlbBufferFromUrls,
+  getCachedGlbBuffer,
+  notifyGlbSyncedToCloud,
+  queueBackgroundGlbCloudUpload,
+  setCachedGlbBuffer,
+} from '../state/glbCloudStore';
+import { isFirebaseStorageGlbUrl } from '../state/glbBackgroundSync';
 
 const gltfLoader = new GLTFLoader();
 
@@ -231,38 +240,106 @@ export interface BuiltGlbModelResult {
 
 /**
  * Loads a Furniture 3D GLB model (already scaled in meters, Y-up, X/Z centered, bottom at Y=0)
- * without Draco, without rescaling, and without extra height shifts.
+ * using a 3-tier resilient binary pipeline:
+ * 1. Local IndexedDB cache (instant, works offline)
+ * 2. Firebase Firestore cloud mirror (works anywhere without the personal GPU server)
+ * 3. Personal Furniture 3D server / HTTPS URL (auto-mirrors to IndexedDB + Firebase on success)
  */
 async function loadRawGlbScene(spec: ObjectVariantSpec): Promise<{
   sceneRoot: THREE.Group;
   localBox: THREE.Box3;
 }> {
+  const modelId = spec.modelId?.trim();
   const candidateUrls = resolveGlbModelUrls(spec);
-  if (candidateUrls.length === 0) {
+  if (!modelId && candidateUrls.length === 0) {
     throw new Error('У модели отсутствует корректный URL GLB-файла.');
   }
 
+  let glbBuffer: ArrayBuffer | null = null;
   let lastErr: unknown = null;
-  for (const url of candidateUrls) {
+
+  // Tier 1: Local IndexedDB binary cache
+  if (modelId) {
     try {
-      const gltf = await gltfLoader.loadAsync(url);
-      const sceneRoot = gltf.scene || new THREE.Group();
-      const localBox = prepareLoadedGlbScene(sceneRoot, spec.glbStyle, spec.dimensionsM);
-      return { sceneRoot, localBox };
+      const cached = await getCachedGlbBuffer(modelId);
+      if (cached) {
+        glbBuffer = cached;
+        if (!spec.glbStoredInCloud) {
+          queueBackgroundGlbCloudUpload(modelId, cached);
+        }
+      }
+    } catch {
+      // Ignore cache read error and proceed to cloud/network tiers
+    }
+  }
+
+  // Tier 2: Stable Firebase Storage URL (populated by Cloud Function / Storage sync)
+  if (!glbBuffer && isFirebaseStorageGlbUrl(spec.modelUrl)) {
+    try {
+      const fromStorage = await fetchGlbBufferFromUrls([spec.modelUrl!]);
+      glbBuffer = fromStorage;
+      if (modelId) {
+        void setCachedGlbBuffer(modelId, fromStorage);
+        if (!spec.glbStoredInCloud) {
+          notifyGlbSyncedToCloud(modelId);
+        }
+      }
     } catch (err) {
       lastErr = err;
     }
   }
 
+  // Tier 3: Firebase Firestore cloud mirror (resilient binary chunks)
+  if (!glbBuffer && modelId) {
+    try {
+      const fromCloud = await downloadGlbFromFirebase(modelId);
+      if (fromCloud) {
+        glbBuffer = fromCloud;
+        if (!spec.glbStoredInCloud) {
+          notifyGlbSyncedToCloud(modelId);
+        }
+      }
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+
+  // Tier 4: Personal Furniture 3D server (Express proxy / direct HTTPS) -> mirror to Firebase
+  const serverUrls = candidateUrls.filter((u) => !isFirebaseStorageGlbUrl(u));
+  if (!glbBuffer && serverUrls.length > 0) {
+    try {
+      const fromServer = await fetchGlbBufferFromUrls(serverUrls);
+      glbBuffer = fromServer;
+      if (modelId) {
+        void setCachedGlbBuffer(modelId, fromServer);
+        queueBackgroundGlbCloudUpload(modelId, fromServer);
+      }
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+
+  if (glbBuffer) {
+    const gltf = await gltfLoader.parseAsync(glbBuffer, '');
+    const sceneRoot = gltf.scene || new THREE.Group();
+    const localBox = prepareLoadedGlbScene(sceneRoot, spec.glbStyle, spec.dimensionsM);
+    return { sceneRoot, localBox };
+  }
+
   const rawMsg = lastErr instanceof Error ? lastErr.message : String(lastErr ?? '');
-  if (isLikelyStaticHosting() && !candidateUrls.some((u) => /^https?:\/\//i.test(u))) {
+  if (modelId && !spec.glbStoredInCloud) {
     throw new Error(
-      'У этой старой GLB-модели сохранён относительный адрес без домена. Откройте приложение один раз в AI Studio (чтобы адрес обновился в Firebase) или задайте VITE_FURNITURE_3D_API_URL при сборке.'
+      'Модель ещё не перенесена в Firebase, а ваш локальный 3D-сервер сейчас недоступен. Включите сервер один раз, откройте «Свой каталог» и нажмите «В Firebase» — после этого модель будет открываться всегда без сервера.'
     );
   }
-  if (candidateUrls.some((u) => /^https?:\/\//i.test(u)) && /failed to fetch|cors|network/i.test(rawMsg)) {
+  if (isLikelyStaticHosting() && !candidateUrls.some((u) => /^https?:\/\//i.test(u))) {
     throw new Error(
-      'Не удалось загрузить GLB напрямую по HTTPS (проверьте, что Tailscale Funnel работает и сервер Furniture 3D отдаёт CORS-заголовок Access-Control-Allow-Origin).'
+      'У этой GLB-модели ещё нет копии в Firebase. Откройте «Свой каталог» при включённом 3D-сервере и нажмите «В Firebase».'
+    );
+  }
+  if (candidateUrls.some((u) => /^https?:\/\//i.test(u)) && /failed to fetch|cors|network|abort/i.test(rawMsg)) {
+    throw new Error(
+      'Не удалось загрузить GLB ни из Firebase, ни с локального 3D-сервера (проверьте соединение или перенесите модель кнопкой «В Firebase» в каталоге).'
     );
   }
   throw lastErr instanceof Error

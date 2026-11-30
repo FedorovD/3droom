@@ -893,6 +893,8 @@ export function createWallHoverVisualizer(
 
 /**
  * Authoritative wall segments for the built-in Demo floorplan, derived directly from APT & ROOM constants.
+ * Real-world compass orientation: -X = Север (bedroom 2-window wall), -Z = Восток (entryway side),
+ * +X = Юг (kitchen/bath far side), +Z = Запад (balcony & living/kitchen windows side).
  */
 export function buildDemoWallSegments(cutaway: {
   north: THREE.Object3D;
@@ -915,7 +917,7 @@ export function buildDemoWallSegments(cutaway: {
     {
       id: 'bed_north',
       roomName: 'Спальня',
-      wallName: 'Северная стена',
+      wallName: 'Восточная стена',
       start: [APT.X0, 0, APT.Z1],
       end: [APT.X1, 0, APT.Z1],
       height: H,
@@ -926,7 +928,7 @@ export function buildDemoWallSegments(cutaway: {
     {
       id: 'bed_west',
       roomName: 'Спальня',
-      wallName: 'Западная стена',
+      wallName: 'Северная стена',
       start: [APT.X0, 0, APT.Z1],
       end: [APT.X0, 0, APT.Z2],
       height: H,
@@ -941,7 +943,7 @@ export function buildDemoWallSegments(cutaway: {
     {
       id: 'bed_east',
       roomName: 'Спальня',
-      wallName: 'Восточная стена',
+      wallName: 'Южная стена',
       start: [APT.X1, 0, APT.Z1],
       end: [APT.X1, 0, APT.Z2],
       height: H,
@@ -974,7 +976,7 @@ export function buildDemoWallSegments(cutaway: {
     {
       id: 'bed_south',
       roomName: 'Гардеробная',
-      wallName: 'Южная стена',
+      wallName: 'Западная стена',
       start: [APT.X0, 0, APT.Z2],
       end: [APT.X1, 0, APT.Z2],
       height: H,
@@ -987,7 +989,7 @@ export function buildDemoWallSegments(cutaway: {
     {
       id: 'liv_west',
       roomName: 'Гостиная',
-      wallName: 'Западная стена',
+      wallName: 'Северная стена',
       start: [APT.X2, 0, APT.Z1],
       end: [APT.X2, 0, APT.Z2],
       height: H,
@@ -1000,7 +1002,7 @@ export function buildDemoWallSegments(cutaway: {
     {
       id: 'liv_north',
       roomName: 'Гостиная',
-      wallName: 'Северная стена',
+      wallName: 'Восточная стена',
       start: [APT.X2, 0, APT.Z1],
       end: [APT.X_ARCH_L, 0, APT.Z1],
       height: H,
@@ -1011,7 +1013,7 @@ export function buildDemoWallSegments(cutaway: {
     {
       id: 'liv_south',
       roomName: 'Гостиная',
-      wallName: 'Южная стена',
+      wallName: 'Западная стена',
       start: [APT.X2, 0, APT.Z2],
       end: [APT.X3, 0, APT.Z2],
       height: H,
@@ -1026,7 +1028,7 @@ export function buildDemoWallSegments(cutaway: {
     {
       id: 'liv_east',
       roomName: 'Гостиная',
-      wallName: 'Восточная стена',
+      wallName: 'Южная стена',
       start: [APT.X3, 0, APT.Z_HALL_CLOSET_N],
       end: [APT.X3, 0, APT.Z2],
       height: H,
@@ -1046,7 +1048,7 @@ export function buildDemoWallSegments(cutaway: {
     {
       id: 'kit_south',
       roomName: 'Кухня',
-      wallName: 'Южная стена',
+      wallName: 'Западная стена',
       start: [APT.X4, 0, APT.Z2],
       end: [APT.X7, 0, APT.Z2],
       height: H,
@@ -1060,7 +1062,7 @@ export function buildDemoWallSegments(cutaway: {
     {
       id: 'kit_east',
       roomName: 'Кухня',
-      wallName: 'Восточная стена',
+      wallName: 'Южная стена',
       start: [APT.X7, 0, APT.Z_KIT_N],
       end: [APT.X7, 0, APT.Z2],
       height: H,
@@ -1071,7 +1073,7 @@ export function buildDemoWallSegments(cutaway: {
     {
       id: 'kit_north',
       roomName: 'Кухня',
-      wallName: 'Северная стена',
+      wallName: 'Восточная стена',
       start: [APT.X5, 0, APT.Z_KIT_N],
       end: [APT.X7, 0, APT.Z_KIT_N],
       height: H,
@@ -1091,7 +1093,7 @@ export function buildDemoWallSegments(cutaway: {
     {
       id: 'kit_west',
       roomName: 'Кухня',
-      wallName: 'Западная стена',
+      wallName: 'Северная стена',
       start: [APT.X4, 0, fridgeBackZ],
       end: [APT.X4, 0, APT.Z2],
       height: H,
@@ -1111,7 +1113,7 @@ export function buildDemoWallSegments(cutaway: {
     {
       id: 'entry_north',
       roomName: 'Прихожая',
-      wallName: 'Северная стена',
+      wallName: 'Восточная стена',
       start: [APT.X_HALL_W, 0, APT.Z0],
       end: [APT.X_VEST_E, 0, APT.Z0],
       height: H,
@@ -1122,7 +1124,7 @@ export function buildDemoWallSegments(cutaway: {
     {
       id: 'entry_west',
       roomName: 'Прихожая',
-      wallName: 'Западная стена',
+      wallName: 'Северная стена',
       start: [APT.X_HALL_W, 0, APT.Z0],
       end: [APT.X_HALL_W, 0, APT.Z_ARCH_N],
       height: H,
@@ -1133,7 +1135,7 @@ export function buildDemoWallSegments(cutaway: {
     {
       id: 'entry_east',
       roomName: 'Прихожая',
-      wallName: 'Восточная стена',
+      wallName: 'Южная стена',
       start: [APT.X_VEST_E, 0, APT.Z0],
       end: [APT.X_VEST_E, 0, APT.Z_ARCH_N],
       height: H,
@@ -1152,7 +1154,7 @@ export function buildDemoWallSegments(cutaway: {
     {
       id: 'entry_arch',
       roomName: 'Прихожая',
-      wallName: 'Южная стена (арка)',
+      wallName: 'Западная стена (арка)',
       start: [APT.X_HALL_W, 0, APT.Z_ARCH_N],
       end: [APT.X_VEST_E, 0, APT.Z_ARCH_N],
       height: H,
@@ -1197,7 +1199,7 @@ export function buildDemoWallSegments(cutaway: {
     {
       id: 'bath_north',
       roomName: 'Санузел',
-      wallName: 'Северная стена',
+      wallName: 'Восточная стена',
       start: [APT.X6, 0, APT.Z1],
       end: [APT.X7, 0, APT.Z1],
       height: ROOM.H,
@@ -1208,7 +1210,7 @@ export function buildDemoWallSegments(cutaway: {
     {
       id: 'bath_east',
       roomName: 'Санузел',
-      wallName: 'Восточная стена',
+      wallName: 'Южная стена',
       start: [APT.X7, 0, APT.Z1],
       end: [APT.X7, 0, APT.Z_BATH_S],
       height: ROOM.H,
@@ -1219,7 +1221,7 @@ export function buildDemoWallSegments(cutaway: {
     {
       id: 'bath_south',
       roomName: 'Санузел',
-      wallName: 'Южная стена',
+      wallName: 'Западная стена',
       start: [APT.X6, 0, APT.Z_BATH_S],
       end: [APT.X7, 0, APT.Z_BATH_S],
       height: ROOM.H,
@@ -1230,7 +1232,7 @@ export function buildDemoWallSegments(cutaway: {
     {
       id: 'bath_west',
       roomName: 'Санузел',
-      wallName: 'Западная стена',
+      wallName: 'Северная стена',
       start: [APT.X6, 0, APT.Z1],
       end: [APT.X6, 0, APT.Z_BATH_S],
       height: ROOM.H,

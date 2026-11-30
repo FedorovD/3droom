@@ -9,6 +9,13 @@ import {
 } from 'firebase/firestore/lite';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import {
+  deleteGlbFromFirebase,
+  fetchGlbBufferFromUrls,
+  getCachedGlbBuffer,
+  hasGlbInFirebase,
+  uploadGlbToFirebase,
+} from './glbCloudStore';
+import {
   CustomPartAxis,
   CustomPartKind,
   CustomPartMaterial,
@@ -101,8 +108,10 @@ const ALLOWED_PART_MATERIALS = new Set<string>([
 const SAFE_DATA_IMAGE_REGEX = /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/;
 const HEX_REGEX = /^#[0-9a-fA-F]{6}$/;
 const MODEL_ID_REGEX = /^[a-zA-Z0-9._-]{1,120}$/;
+const FIREBASE_STORAGE_URL_REGEX =
+  /^https:\/\/firebasestorage\.googleapis\.com\/v0\/b\/[a-zA-Z0-9._-]+\/o\/[a-zA-Z0-9._%-]+\.glb\?[a-zA-Z0-9_=&-]+$/;
 const SAFE_MODEL_URL_REGEX =
-  /^(?:\/models\/[a-zA-Z0-9._-]+\.glb|\/api\/furniture3d\/models\/[a-zA-Z0-9._-]+\.glb|https?:\/\/[a-zA-Z0-9._:/%-]+\.glb)$/;
+  /^(?:\/models\/[a-zA-Z0-9._-]+\.glb|\/api\/furniture3d\/models\/[a-zA-Z0-9._-]+\.glb|https?:\/\/[a-zA-Z0-9._:/%-]+\.glb|https:\/\/firebasestorage\.googleapis\.com\/v0\/b\/[a-zA-Z0-9._-]+\/o\/[a-zA-Z0-9._%-]+\.glb\?[a-zA-Z0-9_=&-]+)$/;
 const ALLOWED_YAW_FIX = new Set<number>([-90, 0, 90, 180]);
 export const FURNITURE_3D_MAX_JSON_BYTES = 15_000_000;
 
@@ -121,6 +130,7 @@ export interface CustomCatalogSpec {
   parts?: CustomPartSpec[];
   modelId?: string;
   modelUrl?: string;
+  glbStoredInCloud?: boolean;
   triangleCount?: number;
   fileSizeBytes?: number;
   generationTimeSec?: number;
@@ -441,9 +451,13 @@ function sanitizeFirestoreItem(raw: Record<string, unknown>): CustomCatalogItem 
           ? s.modelId.trim()
           : undefined;
       const modelUrl =
-        typeof s.modelUrl === 'string' && SAFE_MODEL_URL_REGEX.test(s.modelUrl.trim())
+        typeof s.modelUrl === 'string' &&
+        s.modelUrl.trim().length <= 600 &&
+        SAFE_MODEL_URL_REGEX.test(s.modelUrl.trim())
           ? s.modelUrl.trim()
           : undefined;
+      const glbStoredInCloud =
+        typeof s.glbStoredInCloud === 'boolean' ? s.glbStoredInCloud : undefined;
       const triangleCount =
         typeof s.triangleCount === 'number' &&
         Number.isFinite(s.triangleCount) &&
@@ -516,6 +530,7 @@ function sanitizeFirestoreItem(raw: Record<string, unknown>): CustomCatalogItem 
         ...(parts ? { parts } : {}),
         ...(modelId ? { modelId } : {}),
         ...(modelUrl ? { modelUrl } : {}),
+        ...(glbStoredInCloud !== undefined ? { glbStoredInCloud } : {}),
         ...(triangleCount !== undefined ? { triangleCount } : {}),
         ...(fileSizeBytes !== undefined ? { fileSizeBytes } : {}),
         ...(generationTimeSec !== undefined ? { generationTimeSec } : {}),
@@ -631,8 +646,15 @@ function buildFirestorePayload(item: CustomCatalogItem): Record<string, unknown>
     if (item.spec.modelId && MODEL_ID_REGEX.test(item.spec.modelId)) {
       cleanSpec.modelId = item.spec.modelId;
     }
-    if (item.spec.modelUrl && SAFE_MODEL_URL_REGEX.test(item.spec.modelUrl)) {
+    if (
+      item.spec.modelUrl &&
+      item.spec.modelUrl.length <= 600 &&
+      SAFE_MODEL_URL_REGEX.test(item.spec.modelUrl)
+    ) {
       cleanSpec.modelUrl = item.spec.modelUrl;
+    }
+    if (typeof item.spec.glbStoredInCloud === 'boolean') {
+      cleanSpec.glbStoredInCloud = item.spec.glbStoredInCloud;
     }
     if (
       typeof item.spec.triangleCount === 'number' &&
@@ -774,12 +796,15 @@ export async function updateCustomCatalogItem(item: CustomCatalogItem): Promise<
   }
 }
 
-export async function deleteCustomCatalogItem(id: string): Promise<void> {
+export async function deleteCustomCatalogItem(id: string, modelId?: string): Promise<void> {
   const docPath = `${COLLECTION_NAME}/${id}`;
   try {
     await deleteDoc(doc(db, COLLECTION_NAME, id));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, docPath);
+  }
+  if (modelId) {
+    void deleteGlbFromFirebase(modelId);
   }
 }
 
@@ -929,8 +954,15 @@ function learnPublicBaseUrlFromItems(items: CustomCatalogItem[]): void {
   for (const item of items) {
     const url = item.spec?.modelUrl;
     if (!url || !/^https?:\/\//i.test(url)) continue;
+    if (FIREBASE_STORAGE_URL_REGEX.test(url)) continue;
     try {
       const parsed = new URL(url);
+      if (
+        parsed.hostname === 'firebasestorage.googleapis.com' ||
+        parsed.hostname === 'storage.googleapis.com'
+      ) {
+        continue;
+      }
       const markerIdx = parsed.pathname.lastIndexOf('/models/');
       if (markerIdx >= 0) {
         const prefix = parsed.pathname.slice(0, markerIdx + 1);
@@ -956,6 +988,7 @@ export function isLikelyStaticHosting(): boolean {
 
 /**
  * Returns an ordered list of candidate GLB URLs to try for a catalog variant.
+ * - Stable Firebase Storage URLs always come first (no personal server required).
  * - On static hosts (e.g. GitHub Pages, where /api/* does not exist), prioritizes the direct
  *   tokenless HTTPS model URL (Tailscale Funnel) so GLBs load without 404.
  * - On Express-backed hosts (AI Studio / local dev), prioritizes the server-side cached proxy
@@ -974,15 +1007,29 @@ export function resolveGlbModelUrls(spec: { modelId?: string; modelUrl?: string 
     ? `/api/furniture3d/models/${encodeURIComponent(spec.modelId!)}.glb`
     : null;
 
+  const isFirebaseUrl = Boolean(
+    spec.modelUrl &&
+      (FIREBASE_STORAGE_URL_REGEX.test(spec.modelUrl) ||
+        /^https:\/\/storage\.googleapis\.com\//i.test(spec.modelUrl))
+  );
+  if (isFirebaseUrl && spec.modelUrl && SAFE_MODEL_URL_REGEX.test(spec.modelUrl)) {
+    pushUnique(spec.modelUrl);
+  }
+
   const publicApiBase = getBuildTimePublicApiBase() ?? inferredPublicGlbBaseUrl;
   let directUrl: string | null = null;
 
-  if (spec.modelUrl && /^https?:\/\//i.test(spec.modelUrl) && SAFE_MODEL_URL_REGEX.test(spec.modelUrl)) {
+  if (
+    !isFirebaseUrl &&
+    spec.modelUrl &&
+    /^https?:\/\//i.test(spec.modelUrl) &&
+    SAFE_MODEL_URL_REGEX.test(spec.modelUrl)
+  ) {
     directUrl = spec.modelUrl;
   } else if (publicApiBase && hasValidId) {
     try {
       const rel =
-        spec.modelUrl && spec.modelUrl.startsWith('/')
+        !isFirebaseUrl && spec.modelUrl && spec.modelUrl.startsWith('/')
           ? spec.modelUrl.replace(/^\/+/, '')
           : `models/${encodeURIComponent(spec.modelId!)}.glb`;
       directUrl = new URL(rel, publicApiBase).href;
@@ -1709,6 +1756,7 @@ export async function generateFurniture3DItem(
       typeof data.modelUrl === 'string' && data.modelUrl.trim()
         ? data.modelUrl.trim()
         : `/models/${encodeURIComponent(data.modelId)}.glb`,
+    glbStoredInCloud: false,
     ...(typeof data.triangleCount === 'number' ? { triangleCount: Math.round(data.triangleCount) } : {}),
     ...(typeof data.fileSizeBytes === 'number' ? { fileSizeBytes: Math.round(data.fileSizeBytes) } : {}),
     ...(typeof data.generationTimeSec === 'number'
@@ -1718,6 +1766,19 @@ export async function generateFurniture3DItem(
     ...(resolvedGlbStyle ? { glbStyle: resolvedGlbStyle } : {}),
     subtitle,
   };
+
+  // Automatically mirror the newly generated GLB binary into Firebase so it loads even when
+  // the user's personal GPU server / Tailscale Funnel is offline.
+  try {
+    const urls = resolveGlbModelUrls(nextSpec);
+    if (urls.length > 0) {
+      const glbBuffer = await fetchGlbBufferFromUrls(urls);
+      await uploadGlbToFirebase(data.modelId, glbBuffer);
+      nextSpec.glbStoredInCloud = true;
+    }
+  } catch {
+    // Non-fatal: the model still loads from server/cache and can be synced via «В Firebase»
+  }
 
   const synced: CustomCatalogItem = {
     ...item,
@@ -1809,6 +1870,7 @@ export async function rotateFurniture3DModelYaw(
       typeof data.modelUrl === 'string' && data.modelUrl.trim()
         ? data.modelUrl.trim()
         : `/models/${encodeURIComponent(data.modelId)}.glb`,
+    glbStoredInCloud: false,
     ...(dims ? { dimensionsM: dims } : {}),
     ...(typeof data.triangleCount === 'number'
       ? { triangleCount: Math.round(data.triangleCount) }
@@ -1819,6 +1881,18 @@ export async function rotateFurniture3DModelYaw(
     yawFixDeg,
   };
 
+  // Mirror rotated GLB to Firebase automatically
+  try {
+    const urls = resolveGlbModelUrls(nextSpec);
+    if (urls.length > 0) {
+      const glbBuffer = await fetchGlbBufferFromUrls(urls);
+      await uploadGlbToFirebase(data.modelId, glbBuffer);
+      nextSpec.glbStoredInCloud = true;
+    }
+  } catch {
+    // Non-fatal
+  }
+
   const updated: CustomCatalogItem = {
     ...item,
     status: 'synced',
@@ -1828,7 +1902,88 @@ export async function rotateFurniture3DModelYaw(
   };
 
   await updateCustomCatalogItem(updated);
+  if (currentModelId && currentModelId !== data.modelId) {
+    void deleteGlbFromFirebase(currentModelId);
+  }
   return { item: updated, ok: true };
+}
+
+export interface GlbCloudSyncResult {
+  item: CustomCatalogItem;
+  ok: boolean;
+  alreadySynced?: boolean;
+  error?: string;
+}
+
+/**
+ * Copies an existing GLB model (from local IndexedDB cache or personal Furniture 3D server)
+ * into Firebase Firestore binary chunks so it loads permanently without the local server.
+ */
+export async function syncCatalogItemGlbToFirebase(
+  item: CustomCatalogItem
+): Promise<GlbCloudSyncResult> {
+  const spec = item.spec;
+  const modelId = spec?.modelId?.trim();
+  if (!spec || !modelId) {
+    return {
+      item,
+      ok: false,
+      error: 'У этого предмета нет GLB-модели для переноса в Firebase.',
+    };
+  }
+
+  try {
+    const alreadyInCloud = await hasGlbInFirebase(modelId);
+    if (alreadyInCloud) {
+      if (spec.glbStoredInCloud) {
+        return { item, ok: true, alreadySynced: true };
+      }
+      const updated: CustomCatalogItem = {
+        ...item,
+        spec: { ...spec, glbStoredInCloud: true },
+        updatedAt: Date.now(),
+      };
+      await updateCustomCatalogItem(updated);
+      return { item: updated, ok: true, alreadySynced: true };
+    }
+
+    let glbBuffer = await getCachedGlbBuffer(modelId);
+    if (!glbBuffer) {
+      const urls = resolveGlbModelUrls(spec);
+      if (urls.length === 0) {
+        return {
+          item,
+          ok: false,
+          error: 'Не найден адрес GLB-файла на сервере Furniture 3D.',
+        };
+      }
+      glbBuffer = await fetchGlbBufferFromUrls(urls);
+    }
+
+    await uploadGlbToFirebase(modelId, glbBuffer);
+
+    const updated: CustomCatalogItem = {
+      ...item,
+      spec: { ...spec, glbStoredInCloud: true },
+      updatedAt: Date.now(),
+    };
+    await updateCustomCatalogItem(updated);
+    return { item: updated, ok: true };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    if (/failed to fetch|network|abort|http 5|http 404/i.test(msg)) {
+      return {
+        item,
+        ok: false,
+        error: `Не удалось скачать GLB «${item.title}» с локального сервера — включите Furniture 3D / Tailscale Funnel на один раз и повторите.`,
+      };
+    }
+    return {
+      item,
+      ok: false,
+      error: msg || `Не удалось сохранить GLB «${item.title}» в Firebase.`,
+    };
+  }
 }
 
 export function customItemsToVariantSpecs(
@@ -1853,6 +2008,7 @@ export function customItemsToVariantSpecs(
       parts: item.spec.parts,
       modelId: item.spec.modelId,
       modelUrl: item.spec.modelUrl,
+      glbStoredInCloud: item.spec.glbStoredInCloud,
       triangleCount: item.spec.triangleCount,
       fileSizeBytes: item.spec.fileSizeBytes,
       generationTimeSec: item.spec.generationTimeSec,

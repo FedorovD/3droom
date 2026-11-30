@@ -270,6 +270,8 @@ export interface ObjectVariantSpec {
   modelId?: string;
   /** Relative or absolute GLB asset URL from Furniture 3D API */
   modelUrl?: string;
+  /** True once binary GLB has been mirrored into Firebase Firestore chunks */
+  glbStoredInCloud?: boolean;
   /** Mesh triangle count reported by Furniture 3D API */
   triangleCount?: number;
   /** GLB file size in bytes reported by Furniture 3D API */

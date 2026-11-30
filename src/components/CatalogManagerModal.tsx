@@ -4,6 +4,8 @@ import {
   Box,
   Check,
   Clock,
+  Cloud,
+  CloudUpload,
   ImagePlus,
   Layers,
   Loader2,
@@ -32,6 +34,11 @@ import {
   syncCustomCatalogItem,
   updateCustomCatalogItem,
 } from '../state/customCatalog';
+import {
+  isFirebaseStorageGlbUrl,
+  subscribeGlbBackgroundSyncState,
+  syncCatalogModelWithCloudFunction,
+} from '../state/glbBackgroundSync';
 
 export interface TargetSceneObjectInfo {
   id: string;
@@ -412,6 +419,11 @@ export function CatalogManagerModal({
   const [syncingAllEngine, setSyncingAllEngine] = useState<GenerationEngine | null>(null);
   const [syncingItemId, setSyncingItemId] = useState<string | null>(null);
   const [generatingGlbItemId, setGeneratingGlbItemId] = useState<string | null>(null);
+  const [syncingCloudAll, setSyncingCloudAll] = useState(false);
+  const [syncingCloudItemId, setSyncingCloudItemId] = useState<string | null>(null);
+  const [bgSyncingItemIds, setBgSyncingItemIds] = useState<ReadonlySet<string>>(
+    () => new Set()
+  );
   const [cardPreferredIdx, setCardPreferredIdx] = useState<Record<string, number | undefined>>({});
   const [retryCountdownSec, setRetryCountdownSec] = useState<number>(0);
   const [syncProgress, setSyncProgress] = useState('');
@@ -547,6 +559,10 @@ export function CatalogManagerModal({
   }, [open, refreshHealth]);
 
   useEffect(() => {
+    return subscribeGlbBackgroundSyncState(setBgSyncingItemIds);
+  }, []);
+
+  useEffect(() => {
     if (open && (targetSceneObject?.type || initialType)) {
       const t = targetSceneObject?.type ?? initialType ?? 'sofa';
       setFormType(t);
@@ -582,10 +598,17 @@ export function CatalogManagerModal({
     [items]
   );
 
+  const unsyncedGlbCloudItems = useMemo(
+    () => items.filter((item) => Boolean(item.spec?.modelId && !item.spec.glbStoredInCloud)),
+    [items]
+  );
+
   const anyBusy =
     Boolean(syncingAllEngine) ||
     Boolean(syncingItemId) ||
-    Boolean(generatingGlbItemId);
+    Boolean(generatingGlbItemId) ||
+    syncingCloudAll ||
+    Boolean(syncingCloudItemId);
 
   const countByType = useMemo(() => {
     const counts = new Map<EditableObjectType, number>();
@@ -784,6 +807,7 @@ export function CatalogManagerModal({
             : null,
           s.fileSizeBytes !== undefined ? formatFileSizeRu(s.fileSizeBytes) : null,
           s.generationTimeSec !== undefined ? `${s.generationTimeSec} с` : null,
+          s.glbStoredInCloud ? 'сохранена в Firebase' : null,
         ]
           .filter(Boolean)
           .join(' · ');
@@ -1058,11 +1082,108 @@ export function CatalogManagerModal({
     await runGeminiGenerationForItem(item, items, feedbackOverride, null);
   };
 
+  const handleSyncSingleGlbToCloud = async (item: CustomCatalogItem) => {
+    if (anyBusy || deletingId || !item.spec?.modelId) return;
+    setSyncingCloudItemId(item.id);
+    setSyncProgress(`Сохранение GLB в Firebase: ${item.title}…`);
+    setSyncNotice(null);
+    try {
+      const result = await syncCatalogModelWithCloudFunction(item, {
+        forceRetryUnavailable: true,
+      });
+      if (result.item !== item) {
+        const nextList = latestItemsRef.current.map((it) =>
+          it.id === result.item.id ? result.item : it
+        );
+        onItemsChange(nextList);
+      }
+      if (result.ok) {
+        const viaStorage =
+          result.via === 'cloud_function' || result.via === 'firebase_storage';
+        setSyncNotice({
+          kind: 'ok',
+          text: result.alreadySynced
+            ? `GLB «${item.title}» уже есть в Firebase и доступен без локального сервера.`
+            : viaStorage
+              ? `GLB «${item.title}» загружен в Firebase Storage — постоянная ссылка обновлена.`
+              : `GLB «${item.title}» сохранён в Firebase — теперь модель работает без вашего сервера.`,
+        });
+      } else {
+        setSyncNotice({
+          kind: 'error',
+          text: result.error || `Не удалось перенести GLB «${item.title}» в Firebase.`,
+        });
+      }
+    } finally {
+      setSyncingCloudItemId(null);
+      setSyncProgress('');
+    }
+  };
+
+  const handleBatchSyncGlbToCloud = async () => {
+    if (anyBusy || deletingId) return;
+    const queue = items.filter((it) => Boolean(it.spec?.modelId && !it.spec.glbStoredInCloud));
+    if (queue.length === 0) {
+      setSyncNotice({
+        kind: 'ok',
+        text: 'Все GLB-модели уже сохранены в Firebase.',
+      });
+      return;
+    }
+
+    setSyncingCloudAll(true);
+    setSyncNotice(null);
+    let working = [...latestItemsRef.current];
+    let okCount = 0;
+    let errCount = 0;
+    let lastError = '';
+
+    for (let i = 0; i < queue.length; i++) {
+      const target = queue[i];
+      setSyncingCloudItemId(target.id);
+      setSyncProgress(`Firebase ${i + 1} из ${queue.length}: ${target.title}…`);
+      const result = await syncCatalogModelWithCloudFunction(target, {
+        forceRetryUnavailable: i === 0,
+      });
+      if (result.item !== target) {
+        working = working.map((it) => (it.id === result.item.id ? result.item : it));
+        onItemsChange(working);
+      }
+      if (result.ok) {
+        okCount += 1;
+      } else {
+        errCount += 1;
+        lastError = result.error || `Ошибка загрузки «${target.title}» в Firebase.`;
+      }
+    }
+
+    setSyncingCloudAll(false);
+    setSyncingCloudItemId(null);
+    setSyncProgress('');
+
+    if (errCount === 0) {
+      setSyncNotice({
+        kind: 'ok',
+        text: `В Firebase сохранено ${okCount} ${okCount === 1 ? 'GLB-модель' : okCount < 5 ? 'GLB-модели' : 'GLB-моделей'}. Теперь они открываются без локального сервера.`,
+      });
+    } else if (okCount > 0) {
+      setSyncNotice({
+        kind: 'error',
+        text: `В Firebase сохранено ${okCount}, не удалось ${errCount}. ${lastError}`,
+      });
+    } else {
+      setSyncNotice({
+        kind: 'error',
+        text: lastError,
+      });
+    }
+  };
+
   const handleDelete = async (item: CustomCatalogItem) => {
     if (deletingId || anyBusy) return;
     setDeletingId(item.id);
     try {
-      await deleteCustomCatalogItem(item.id);
+      await deleteCustomCatalogItem(item.id, item.spec?.modelId);
       onItemsChange(items.filter((it) => it.id !== item.id));
     } catch {
       setSyncNotice({
@@ -1089,7 +1210,7 @@ export function CatalogManagerModal({
         className="flex max-h-[92dvh] w-full max-w-[1040px] flex-col border border-white/15 bg-[#161918] text-[#ecebe5] shadow-2xl"
       >
         {/* Top Header + Dual Batch Generation Actions */}
-        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 bg-[#131615] px-4 py-3">
+        <header className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-white/10 bg-[#131615] px-3.5 py-2.5 sm:gap-3 sm:px-4 sm:py-3">
           <div className="min-w-0">
             <h2 className="text-sm font-semibold tracking-tight text-[#f3f2ed] sm:text-[15px]">
               {targetSceneObject
@@ -1152,6 +1273,27 @@ export function CatalogManagerModal({
               </span>
             </button>
 
+            {unsyncedGlbCloudItems.length > 0 && (
+              <button
+                type="button"
+                onClick={() => void handleBatchSyncGlbToCloud()}
+                disabled={anyBusy || loading}
+                className="flex items-center gap-1.5 whitespace-nowrap border border-[#7c9d89] bg-[#1e2f26] px-2.5 py-1.5 text-[11px] font-semibold text-[#e7f6ec] transition-colors hover:bg-[#283e32] disabled:cursor-not-allowed disabled:opacity-45"
+                title="Скопировать готовые GLB-модели в Firebase, чтобы они открывались без локального 3D-сервера"
+              >
+                {syncingCloudAll ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-[#a3d4b5]" />
+                ) : (
+                  <CloudUpload className="h-3.5 w-3.5 text-[#a3d4b5]" />
+                )}
+                <span>
+                  {syncingCloudAll
+                    ? 'В Firebase…'
+                    : `В Firebase (${unsyncedGlbCloudItems.length})`}
+                </span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={onClose}
@@ -1165,7 +1307,7 @@ export function CatalogManagerModal({
         </header>
 
         {/* Furniture 3D GPU Server Health Strip */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[#151917] px-4 py-1.5 text-[11px]">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[#151917] px-3.5 py-1.5 text-[11px] sm:px-4">
           <div className="flex min-w-0 items-center gap-2">
             <span
               className={`h-2 w-2 shrink-0 ${
@@ -1212,7 +1354,7 @@ export function CatalogManagerModal({
         {/* Live Progress / Result / 429 Retry-After Banner */}
         {(syncProgress || syncNotice || loadError || retryCountdownSec > 0) && (
           <div
-            className={`flex items-center justify-between gap-2 border-b px-4 py-2 text-[11.5px] ${
+            className={`flex shrink-0 items-center justify-between gap-2 border-b px-4 py-2 text-[11.5px] ${
               loadError || syncNotice?.kind === 'error'
                 ? 'border-[#b86f6f]/35 bg-[#261919] text-[#f2c8c8]'
                 : 'border-[#7a9181]/35 bg-[#1b241e] text-[#d5e7da]'
@@ -1248,11 +1390,11 @@ export function CatalogManagerModal({
         )}
 
         {/* Main 2-Column Body */}
-        <div className="grid min-h-0 flex-1 grid-cols-1 overflow-y-auto lg:grid-cols-[378px_1fr] lg:overflow-hidden">
+        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain lg:grid lg:grid-cols-[378px_1fr] lg:overflow-hidden">
           {/* LEFT: Add New Custom Item + Engine Choice (GLB or Gemini) */}
           <form
             onSubmit={handleCreateAndGenerate}
-            className="flex flex-col gap-3 border-b border-white/10 bg-[#151817] p-4 lg:overflow-y-auto lg:border-r lg:border-b-0"
+            className="flex shrink-0 flex-col gap-3 border-b border-white/10 bg-[#151817] p-4 lg:min-h-0 lg:overflow-y-auto lg:border-r lg:border-b-0"
           >
             <div className="flex items-center justify-between">
               <h3 className="text-[11px] font-semibold tracking-wide text-[#aebcb2] uppercase">
@@ -1536,9 +1678,9 @@ export function CatalogManagerModal({
           </form>
 
           {/* RIGHT: All 11 Types Filter + List of Added Items */}
-          <div className="flex min-h-0 flex-col bg-[#141715]">
+          <div className="flex shrink-0 flex-col bg-[#141715] lg:min-h-0 lg:overflow-hidden">
             {/* Type Filter Strip (All 11 Types Always Visible) */}
-            <div className="border-b border-white/10 bg-[#161918] px-3.5 py-2.5">
+            <div className="shrink-0 border-b border-white/10 bg-[#161918] px-3.5 py-2.5">
               <div className="mb-2 flex items-center justify-between gap-2 text-[10.5px]">
                 <span className="font-semibold tracking-wide text-[#aebcb2] uppercase">
                   Все типы ({EDITABLE_TYPE_ORDER.length}) · Предметов: {items.length}
@@ -1588,7 +1730,7 @@ export function CatalogManagerModal({
             </div>
 
             {/* Scrollable Catalog List */}
-            <div className="flex-1 overflow-y-auto p-3.5">
+            <div className="p-3.5 lg:min-h-0 lg:flex-1 lg:overflow-y-auto">
               {loading ? (
                 <div className="flex h-48 items-center justify-center gap-2 text-xs text-[#9b9a92]">
                   <Loader2 className="h-4 w-4 animate-spin text-[#9cb8a4]" />
@@ -1622,13 +1764,20 @@ export function CatalogManagerModal({
                         {grp.entries.map((item) => {
                           const isGeminiBusy = syncingItemId === item.id;
                           const isGlbBusy = generatingGlbItemId === item.id;
-                          const isBusy = isGeminiBusy || isGlbBusy;
+                          const isCloudBusy =
+                            syncingCloudItemId === item.id || bgSyncingItemIds.has(item.id);
                           const isDeleting = deletingId === item.id;
                           const isRefining = refiningItemId === item.id;
                           const draftNote =
                             refinementDrafts[item.id] ?? item.refinementNotes ?? '';
                           const shapeSummary = formatShapeSummary(item.spec);
                           const hasGlb = Boolean(item.spec?.modelId);
+                          const hasStorageUrl = Boolean(
+                            item.spec?.modelUrl && isFirebaseStorageGlbUrl(item.spec.modelUrl)
+                          );
+                          const isGlbInCloud = Boolean(
+                            item.spec?.modelId && (item.spec.glbStoredInCloud || hasStorageUrl)
+                          );
                           const activeCardPref = Object.prototype.hasOwnProperty.call(
                             cardPreferredIdx,
                             item.id
@@ -1721,6 +1870,11 @@ export function CatalogManagerModal({
                                           <Loader2 className="h-2.5 w-2.5 animate-spin" />
                                           Генерация GLB…
                                         </span>
+                                      ) : isCloudBusy ? (
+                                        <span className="flex items-center gap-1 text-[10px] font-semibold text-[#b4dfbe]">
+                                          <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                                          В Firebase…
+                                        </span>
                                       ) : isGeminiBusy ? (
                                         <span className="flex items-center gap-1 text-[10px] font-semibold text-[#b8d4ea]">
                                           <Loader2 className="h-2.5 w-2.5 animate-spin" />
@@ -1729,15 +1883,38 @@ export function CatalogManagerModal({
                                       ) : item.status === 'synced' ? (
                                         <span
                                           className={`flex items-center gap-1 text-[10px] font-semibold ${
-                                            hasGlb ? 'text-[#9fd0ae]' : 'text-[#9ec2de]'
+                                            hasGlb
+                                              ? isGlbInCloud
+                                                ? 'text-[#9fd0ae]'
+                                                : 'text-[#d9c38d]'
+                                              : 'text-[#9ec2de]'
                                           }`}
+                                          title={
+                                            hasGlb
+                                              ? hasStorageUrl
+                                                ? 'GLB хранится в Firebase Storage по постоянной ссылке'
+                                                : isGlbInCloud
+                                                  ? 'GLB сохранён в Firebase и работает без локального сервера'
+                                                  : 'GLB пока только на вашем сервере — нажмите «В Firebase» для облачной копии'
+                                              : 'Процедурная 3D-модель Gemini (в Firebase)'
+                                          }
                                         >
                                           {hasGlb ? (
-                                            <Box className="h-2.5 w-2.5" />
+                                            isGlbInCloud ? (
+                                              <Cloud className="h-2.5 w-2.5" />
+                                            ) : (
+                                              <Box className="h-2.5 w-2.5" />
+                                            )
                                           ) : (
                                             <Layers className="h-2.5 w-2.5" />
                                           )}
-                                          {hasGlb ? 'GLB · В 3D' : 'Gemini · В 3D'}
+                                          {hasGlb
+                                            ? hasStorageUrl
+                                              ? 'GLB · Storage'
+                                              : isGlbInCloud
+                                                ? 'GLB · Firebase'
+                                                : 'GLB · Сервер'
+                                            : 'Gemini · В 3D'}
                                         </span>
                                       ) : item.status === 'error' ? (
                                         <span className="flex items-center gap-1 text-[10px] font-semibold text-[#f0b4b4]">
@@ -1881,6 +2058,22 @@ export function CatalogManagerModal({
                                         >
                                           <Plus className="h-2.5 w-2.5" />
                                           <span>В интерьер</span>
+                                        </button>
+                                      )}
+                                      {hasGlb && !isGlbInCloud && (
+                                        <button
+                                          type="button"
+                                          onClick={() => void handleSyncSingleGlbToCloud(item)}
+                                          disabled={anyBusy || isDeleting}
+                                          className="flex items-center gap-1 whitespace-nowrap border border-[#89a692]/75 bg-[#1e2d24] px-2 py-1 text-[10px] font-semibold text-[#d9f0e1] transition-colors hover:bg-[#293d31] hover:text-white disabled:opacity-45"
+                                          title="Сохранить GLB-файл в Firebase, чтобы модель работала без локального сервера"
+                                        >
+                                          {isCloudBusy ? (
+                                            <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                                          ) : (
+                                            <CloudUpload className="h-2.5 w-2.5" />
+                                          )}
+                                          <span>{isCloudBusy ? 'Firebase…' : 'В Firebase'}</span>
                                         </button>
                                       )}
                                       <button

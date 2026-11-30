@@ -108,7 +108,7 @@ export const WALL_FINISHES: WallFinishOption[] = [
     cutCapHex: 0xb6a896,
     finishType: 'matte',
     roughness: 0.9,
-    note: 'Тёплый обволакивающий беж — красиво подчёркивает скруглённую арку кухни и южный свет.',
+    note: 'Тёплый обволакивающий беж — красиво подчёркивает скруглённую арку кухни и западный свет.',
   },
   {
     id: 'sage_whisper',
@@ -157,7 +157,7 @@ export const WALL_FINISHES: WallFinishOption[] = [
     cutCapHex: 0xacb2b4,
     finishType: 'matte',
     roughness: 0.89,
-    note: 'Свежий прохладный светло-серый: идеально балансирует южное солнце и ламинат Сагуаро.',
+    note: 'Свежий прохладный светло-серый: идеально балансирует западное солнце и ламинат Сагуаро.',
   },
   {
     id: 'graphite_velvet',

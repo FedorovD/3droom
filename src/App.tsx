@@ -56,7 +56,14 @@ import {
   CustomCatalogItem,
   customItemsToVariantSpecs,
   listCustomCatalogItems,
+  updateCustomCatalogItem,
 } from './state/customCatalog';
+import { subscribeGlbCloudSynced } from './state/glbCloudStore';
+import {
+  detectAndSyncCatalogModelsInBackground,
+  startGlbBackgroundSyncMonitor,
+  subscribeCatalogItemCloudUpdated,
+} from './state/glbBackgroundSync';
 import {
   copyTextToClipboard,
   createSharedScene,
@@ -221,11 +228,72 @@ export default function App() {
     type: EditableObjectType;
   } | null>(null);
 
+  const customItemsRef = useRef<CustomCatalogItem[]>(customItems);
+  customItemsRef.current = customItems;
+
   const applyCustomCatalogItems = useCallback((nextItems: CustomCatalogItem[]) => {
     registerCustomVariants(customItemsToVariantSpecs(nextItems));
+    customItemsRef.current = nextItems;
     setCustomItems(nextItems);
     setCatalogVersion((v) => v + 1);
+    detectAndSyncCatalogModelsInBackground(nextItems);
   }, []);
+
+  // Automatically reflect stable Firebase Storage URLs & cloud status when the background
+  // Cloud Function / Storage sync process finishes updating a catalog item
+  useEffect(() => {
+    const unsubItemUpdated = subscribeCatalogItemCloudUpdated((updatedItem) => {
+      const current = customItemsRef.current;
+      let changed = false;
+      const nextItems = current.map((item) => {
+        if (item.id !== updatedItem.id) return item;
+        if (
+          item.spec?.modelUrl === updatedItem.spec?.modelUrl &&
+          item.spec?.glbStoredInCloud === updatedItem.spec?.glbStoredInCloud
+        ) {
+          return item;
+        }
+        changed = true;
+        return updatedItem;
+      });
+      if (changed) {
+        applyCustomCatalogItems(nextItems);
+      }
+    });
+
+    const unsubCloudSynced = subscribeGlbCloudSynced((modelId) => {
+      const current = customItemsRef.current;
+      let changed = false;
+      const toPersist: CustomCatalogItem[] = [];
+      const nextItems = current.map((item) => {
+        if (item.spec?.modelId === modelId && !item.spec.glbStoredInCloud) {
+          changed = true;
+          const updated: CustomCatalogItem = {
+            ...item,
+            spec: { ...item.spec, glbStoredInCloud: true },
+            updatedAt: Date.now(),
+          };
+          toPersist.push(updated);
+          return updated;
+        }
+        return item;
+      });
+      if (changed) {
+        applyCustomCatalogItems(nextItems);
+        for (const updated of toPersist) {
+          void updateCustomCatalogItem(updated).catch(() => {});
+        }
+      }
+    });
+
+    const stopMonitor = startGlbBackgroundSyncMonitor(() => customItemsRef.current);
+
+    return () => {
+      unsubItemUpdated();
+      unsubCloudSynced();
+      stopMonitor();
+    };
+  }, [applyCustomCatalogItems]);
 
   /**
    * Atomically switches active project and hydrates all scene state in a single React batch

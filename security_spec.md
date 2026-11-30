@@ -27,3 +27,19 @@
 10. **Camera FOV / Array Tampering**: `camera.orbit.fov: 999` or `camera.orbit.position` with 4 elements or non-numeric entries.
 11. **Immutable Snapshot Overwrite / Deletion**: `update` or `delete` on an existing `/sharedScenes/{shareId}` document.
 12. **Collection Enumeration Attack**: `list` query on `/sharedScenes` (`getDocs(collection(db, 'sharedScenes'))`).
+
+## 3. Cloud GLB Binary Mirror (`/glbModels/{modelId}` & `/glbModels/{modelId}/chunks/{chunkIndex}`)
+- **No PII**: Stores only binary 3D GLB mesh chunks and non-personal metadata (`modelId`, `status`, `chunkCount`, `byteLength`, `chunkSize`, `updatedAt`).
+- **No Enumeration**: `allow list: if false;` on both `/glbModels` and `/glbModels/{modelId}/chunks`. Clients fetch by exact `modelId` and numeric chunk indices `0..chunkCount-1`.
+- **Master Gate & Bounds**:
+  - `modelId` strictly validated (`^[a-zA-Z0-9._-]+$`, 1..120 chars).
+  - `chunkCount` capped at `1..24`, `byteLength` capped at `20..16000000`, `chunkSize` capped at `1..750000`.
+  - Chunk documents require `chunkIndex` matching `^[0-9]{1,2}$`, `data is bytes && data.size() >= 1 && data.size() <= 750000`, `string(index) == chunkIndex`, and parent `/glbModels/{modelId}` existence with `index < parent.chunkCount`.
+- **Adversarial Payloads Blocked**:
+  - Orphaned chunk creation without an existing parent `/glbModels/{modelId}` document.
+  - Out-of-bounds chunk index (`index >= parent.chunkCount` or `index >= 24`).
+  - Oversized binary chunk (`data.size() > 750000`) or shadow keys on metadata/chunk documents.
+  - Collection listing on `/glbModels` or `/glbModels/{modelId}/chunks`.
+- **Stable Firebase Storage URLs (`CustomCatalogItem.spec.modelUrl`)**:
+  - Allows verified Firebase Storage GLB download URLs matching `^https://firebasestorage\.googleapis\.com/v0/b/[a-zA-Z0-9._\-]+/o/[a-zA-Z0-9._%\-]+\.glb\?[a-zA-Z0-9_=&\-]+$` (<= 600 chars) alongside existing relative/HTTPS `.glb` URLs, while rejecting non-GLB paths, `javascript:` URLs, or arbitrary query strings on untrusted hosts.
+

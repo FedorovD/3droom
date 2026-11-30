@@ -2,7 +2,7 @@ import 'dotenv/config';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import express, { Request, Response } from 'express';
+import express, { type NextFunction, type Request, type Response } from 'express';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -739,7 +739,7 @@ async function startServer(): Promise<void> {
   app.use(express.json({ limit: '16mb' }));
 
   // Return clean JSON errors for malformed or oversized request bodies (never HTML)
-  app.use((err: unknown, req: Request, res: Response, next: express.NextFunction) => {
+  app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
     if (err && req.path.startsWith('/api/')) {
       const e = err as { type?: string; status?: number };
       if (e.type === 'entity.too.large') {

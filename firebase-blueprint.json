@@ -73,7 +73,7 @@
         },
         "spec": {
           "type": "object",
-          "description": "Analyzed PBR palette, dimensionsM [W,H,D], procedural shape/parts, and optional Furniture 3D GLB asset metadata (modelId, modelUrl, triangleCount, fileSizeBytes, generationTimeSec, yawFixDeg, glbStyle)."
+          "description": "Analyzed PBR palette, dimensionsM [W,H,D], procedural shape/parts, and optional Furniture 3D GLB asset metadata (modelId, modelUrl including stable Firebase Storage download URLs <= 600 chars, glbStoredInCloud, triangleCount, fileSizeBytes, generationTimeSec, yawFixDeg, glbStyle)."
         },
         "errorMessage": {
           "type": "string",
@@ -149,6 +149,66 @@
         }
       },
       "required": ["id", "name", "ceilingHeightM", "rooms", "openings", "createdAt", "updatedAt"]
+    },
+    "GlbModelMeta": {
+      "title": "GlbModelMeta",
+      "description": "Metadata manifest for a chunked binary GLB 3D furniture model stored in Firestore so models remain available when the personal GPU server is offline.",
+      "type": "object",
+      "properties": {
+        "modelId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._-]+$",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Unique Furniture 3D GLB model identifier."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["uploading", "ready"],
+          "description": "Upload completion state ensuring readers only assemble finalized chunks."
+        },
+        "chunkCount": {
+          "type": "number",
+          "description": "Total number of binary chunks (1..24)."
+        },
+        "byteLength": {
+          "type": "number",
+          "description": "Exact total byte size of the assembled GLB file (20..16000000)."
+        },
+        "chunkSize": {
+          "type": "number",
+          "description": "Maximum byte size per chunk (1..750000)."
+        },
+        "updatedAt": {
+          "type": "number",
+          "description": "Last upload epoch milliseconds."
+        }
+      },
+      "required": ["modelId", "status", "chunkCount", "byteLength", "chunkSize", "updatedAt"]
+    },
+    "GlbModelChunk": {
+      "title": "GlbModelChunk",
+      "description": "Binary slice of a GLB 3D model stored as Firestore Bytes (<= 750 KB per document).",
+      "type": "object",
+      "properties": {
+        "modelId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._-]+$",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Parent GLB model identifier."
+        },
+        "index": {
+          "type": "number",
+          "description": "0-based chunk index (0..23)."
+        },
+        "data": {
+          "type": "string",
+          "format": "byte",
+          "description": "Raw binary GLB slice stored as native Firestore Bytes (<= 750000 bytes)."
+        }
+      },
+      "required": ["modelId", "index", "data"]
     }
   },
   "firestore": {
@@ -158,11 +218,19 @@
     },
     "/customCatalogItems/{itemId}": {
       "schema": { "$ref": "#/entities/CustomCatalogItem" },
-      "description": "Shared interior furniture catalog items synced with Gemini Vision for instant 3D replacement."
+      "description": "Shared interior furniture catalog items synced with Gemini Vision or Furniture 3D GLB for instant 3D replacement."
     },
     "/customApartments/{apartmentId}": {
       "schema": { "$ref": "#/entities/CustomApartment" },
       "description": "User-created custom apartment floorplan projects persisted alongside the Demo apartment."
+    },
+    "/glbModels/{modelId}": {
+      "schema": { "$ref": "#/entities/GlbModelMeta" },
+      "description": "Cloud-mirrored GLB 3D model manifests keyed by modelId (get by exact ID only, no listing)."
+    },
+    "/glbModels/{modelId}/chunks/{chunkIndex}": {
+      "schema": { "$ref": "#/entities/GlbModelChunk" },
+      "description": "Binary GLB chunks stored as native Firestore Bytes beneath their parent GlbModelMeta document."
     }
   }
 }

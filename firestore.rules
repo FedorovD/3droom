@@ -16,6 +16,10 @@ service cloud.firestore {
       return request.resource.data;
     }
 
+    function existing() {
+      return resource.data;
+    }
+
     function isShortToken(val, maxLen) {
       return val is string && val.size() >= 1 && val.size() <= maxLen && val.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -313,11 +317,12 @@ service cloud.firestore {
     function isValidModelUrl(val) {
       return val is string
         && val.size() >= 5
-        && val.size() <= 300
+        && val.size() <= 600
         && (
           val.matches('^/models/[a-zA-Z0-9._\\-]+\\.glb$')
           || val.matches('^/api/furniture3d/models/[a-zA-Z0-9._\\-]+\\.glb$')
           || val.matches('^https?://[a-zA-Z0-9._:/%\\-]+\\.glb$')
+          || val.matches('^https://firebasestorage\\.googleapis\\.com/v0/b/[a-zA-Z0-9._\\-]+/o/[a-zA-Z0-9._%\\-]+\\.glb\\?[a-zA-Z0-9_=&\\-]+$')
         );
     }
 
@@ -355,6 +360,7 @@ service cloud.firestore {
           'parts',
           'modelId',
           'modelUrl',
+          'glbStoredInCloud',
           'triangleCount',
           'fileSizeBytes',
           'generationTimeSec',
@@ -390,6 +396,7 @@ service cloud.firestore {
         ))
         && (!('modelId' in spec) || isValidModelId(spec.modelId))
         && (!('modelUrl' in spec) || isValidModelUrl(spec.modelUrl))
+        && (!('glbStoredInCloud' in spec) || spec.glbStoredInCloud is bool)
         && (!('triangleCount' in spec) || isFiniteBounds(spec.triangleCount, 0, 2000000))
         && (!('fileSizeBytes' in spec) || isFiniteBounds(spec.fileSizeBytes, 0, 150000000))
         && (!('generationTimeSec' in spec) || isFiniteBounds(spec.generationTimeSec, 0, 3600))
@@ -451,6 +458,65 @@ service cloud.firestore {
         && isValidCustomCatalogItem(incoming())
         && incoming().id == itemId;
       allow delete: if isValidCatalogItemId(itemId);
+    }
+
+    // Cloud-mirrored binary GLB models (chunked native Firestore Bytes <= 750 KB per chunk)
+    function isValidChunkId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 2 && id.matches('^[0-9]{1,2}$');
+    }
+
+    function isValidGlbModelMeta(data, modelId) {
+      return data is map
+        && data.keys().hasAll(['modelId', 'status', 'chunkCount', 'byteLength', 'chunkSize', 'updatedAt'])
+        && data.keys().hasOnly(['modelId', 'status', 'chunkCount', 'byteLength', 'chunkSize', 'updatedAt'])
+        && isValidModelId(data.modelId)
+        && data.modelId == modelId
+        && data.status in ['uploading', 'ready']
+        && data.chunkCount is int && data.chunkCount >= 1 && data.chunkCount <= 24
+        && data.byteLength is int && data.byteLength >= 20 && data.byteLength <= 16000000
+        && data.chunkSize is int && data.chunkSize >= 1 && data.chunkSize <= 750000
+        && isFiniteBounds(data.updatedAt, 1700000000000, 4102444800000);
+    }
+
+    function isValidGlbModelChunk(data, modelId, chunkIndex) {
+      return data is map
+        && data.keys().hasAll(['modelId', 'index', 'data'])
+        && data.keys().hasOnly(['modelId', 'index', 'data'])
+        && isValidModelId(data.modelId)
+        && data.modelId == modelId
+        && data.index is int && data.index >= 0 && data.index < 24
+        && string(data.index) == chunkIndex
+        && data.data is bytes
+        && data.data.size() >= 1
+        && data.data.size() <= 750000;
+    }
+
+    match /glbModels/{modelId} {
+      allow get: if isValidModelId(modelId);
+      allow list: if false;
+      allow create: if isValidModelId(modelId)
+        && isValidGlbModelMeta(incoming(), modelId);
+      allow update: if isValidModelId(modelId)
+        && isValidGlbModelMeta(incoming(), modelId)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'chunkCount', 'byteLength', 'chunkSize', 'updatedAt']);
+      allow delete: if isValidModelId(modelId);
+
+      match /chunks/{chunkIndex} {
+        allow get: if isValidModelId(modelId) && isValidChunkId(chunkIndex);
+        allow list: if false;
+        allow create: if isValidModelId(modelId)
+          && isValidChunkId(chunkIndex)
+          && isValidGlbModelChunk(incoming(), modelId, chunkIndex)
+          && exists(/databases/$(database)/documents/glbModels/$(modelId))
+          && incoming().index < get(/databases/$(database)/documents/glbModels/$(modelId)).data.chunkCount;
+        allow update: if isValidModelId(modelId)
+          && isValidChunkId(chunkIndex)
+          && isValidGlbModelChunk(incoming(), modelId, chunkIndex)
+          && incoming().diff(existing()).affectedKeys().hasOnly(['data'])
+          && exists(/databases/$(database)/documents/glbModels/$(modelId))
+          && incoming().index < get(/databases/$(database)/documents/glbModels/$(modelId)).data.chunkCount;
+        allow delete: if isValidModelId(modelId) && isValidChunkId(chunkIndex);
+      }
     }
 
     // Custom user apartments created from floorplan images or templates

@@ -1,12 +1,16 @@
 import { initializeApp } from 'firebase/app';
 import { getAuth } from 'firebase/auth';
 import { doc, getDoc, getFirestore } from 'firebase/firestore/lite';
+import { getFunctions } from 'firebase/functions';
+import { getStorage } from 'firebase/storage';
 import firebaseConfig from '../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
 // Use Firestore Lite (stateless HTTPS REST) so one-shot share reads/writes never stall on WebChannel proxies/VPNs
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
+export const functions = getFunctions(app);
+export const storage = getStorage(app);
 
 export enum OperationType {
   CREATE = 'create',
