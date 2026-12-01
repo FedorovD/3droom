@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { APT, CameraPreset, CameraPresetId, FloorFinishId, LightingMode } from './dimensions';
 import { DesignConfig, DEFAULT_DESIGN_CONFIG } from './designCatalog';
 import { ObjectEditsMap } from './editableObjects';
+import { WallPaintsMap } from './wallPaintSystem';
 import {
   ColliderBox,
   getInitialWalkPose as getDemoInitialWalkPose,
@@ -72,6 +73,7 @@ export interface ApartmentDesignState {
   ceilingStyle: DesignConfig['ceilingStyle'];
   lightingMode: LightingMode;
   objectEdits: ObjectEditsMap;
+  wallPaints?: WallPaintsMap;
 }
 
 export interface CustomApartmentProject {

@@ -1256,7 +1256,7 @@ export function buildDemoFloorplanSvg(options: PrintablePlanOptions): string {
     });
 
     // Living Room South wall chain (inside room, zero collision with balcony):
-    // 32 (SW box 23 + pier 9) | окно 101 | 30 | балк. 110 | 79.5 | 30.5 (SE box)
+    // 32 (SW box 18 + pier 14) | окно 101 | 30 | балк. 110 | 79.5 | 30.5 (SE box)
     const livSouthDimZ = APT.Z2 - 0.36;
     pushDimX(ctx, APT.X2, APT.WIN_LIV_X0, livSouthDimZ, {
       kind: 'wall',

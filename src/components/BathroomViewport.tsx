@@ -5,6 +5,7 @@ import {
   Box,
   Check,
   Move,
+  PaintRoller,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -64,6 +65,20 @@ import {
   createVrHandController,
   getAvatarEyeHeightM,
 } from '../scene/vrAvatar';
+import {
+  WALL_PAINT_TEXTURES,
+  WallPaintSpec,
+  WallPaintTextureId,
+} from '../scene/wallPaintSystem';
+
+interface ActivePaintedWallState {
+  wallId: string;
+  roomName: string;
+  wallName: string;
+  prevPaint: WallPaintSpec | null;
+  appliedPaint: WallPaintSpec;
+  anchorWorld: [number, number, number];
+}
 
 const SCALE_AVATAR_ID = 'vr_scale_avatar';
 
@@ -123,6 +138,11 @@ interface BathroomViewportProps {
   avatarHeightCm: AvatarHeightCm;
   placeAvatarTrigger: number;
   onHideAvatar: () => void;
+  paintToolActive: boolean;
+  paintToolTexture: WallPaintTextureId;
+  paintToolColor: string;
+  onSetWallPaint: (wallId: string, spec: WallPaintSpec | null) => void;
+  onExitPaintTool: () => void;
 }
 
 // Module-scope reusable math helpers (zero GC inside render loop)
@@ -253,11 +273,24 @@ export function BathroomViewport({
   avatarHeightCm,
   placeAvatarTrigger,
   onHideAvatar,
+  paintToolActive,
+  paintToolTexture,
+  paintToolColor,
+  onSetWallPaint,
+  onExitPaintTool,
 }: BathroomViewportProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const overlayRef = useRef<HTMLDivElement | null>(null);
+  const paintOverlayRef = useRef<HTMLDivElement | null>(null);
   const fpsTextRef = useRef<HTMLSpanElement | null>(null);
   const [webglError, setWebglError] = useState(false);
+  const [activePaintedWall, setActivePaintedWall] = useState<ActivePaintedWallState | null>(null);
+  const [hoveredPaintWall, setHoveredPaintWall] = useState<{
+    wallId: string;
+    roomName: string;
+    wallName: string;
+    blockedReason?: string;
+  } | null>(null);
 
   // Double-click selected object state, move mode & replace picker
   const [selectedObj, setSelectedObj] = useState<EditableMeta | null>(null);
@@ -316,6 +349,16 @@ export function BathroomViewport({
   });
   const syncAvatarStateRef = useRef<(() => void) | null>(null);
   const placeAvatarBeforeViewRef = useRef<(() => void) | null>(null);
+  const paintToolActiveRef = useRef<boolean>(paintToolActive);
+  const paintToolSpecRef = useRef<WallPaintSpec>({
+    texture: paintToolTexture,
+    color: paintToolColor,
+  });
+  const onSetWallPaintRef = useRef(onSetWallPaint);
+  const onExitPaintToolRef = useRef(onExitPaintTool);
+  const designConfigRef = useRef<DesignConfig>(designConfig);
+  const activePaintedWallRef = useRef<ActivePaintedWallState | null>(null);
+  const hoveredPaintWallIdRef = useRef<string | null>(null);
 
   const transitionRef = useRef<{
     active: boolean;
@@ -372,6 +415,66 @@ export function BathroomViewport({
   useEffect(() => {
     onHideAvatarRef.current = onHideAvatar;
   }, [onHideAvatar]);
+
+  useEffect(() => {
+    onSetWallPaintRef.current = onSetWallPaint;
+  }, [onSetWallPaint]);
+
+  useEffect(() => {
+    onExitPaintToolRef.current = onExitPaintTool;
+  }, [onExitPaintTool]);
+
+  useEffect(() => {
+    designConfigRef.current = designConfig;
+  }, [designConfig]);
+
+  useEffect(() => {
+    paintToolActiveRef.current = paintToolActive;
+    if (paintToolActive) {
+      // Deselect furniture so painting walls has clean focus
+      selectedIdRef.current = null;
+      moveModeRef.current = false;
+      setSelectedObj(null);
+      setMoveMode(false);
+      setReplaceOpen(false);
+      syncSelectionHighlightRef.current?.();
+      controllerRef.current?.wallHover.clearHover();
+    } else {
+      activePaintedWallRef.current = null;
+      hoveredPaintWallIdRef.current = null;
+      setActivePaintedWall(null);
+      setHoveredPaintWall(null);
+      controllerRef.current?.wallPaint.setPreview(null, null);
+    }
+    requestRenderRef.current?.();
+  }, [paintToolActive]);
+
+  useEffect(() => {
+    const nextSpec: WallPaintSpec = { texture: paintToolTexture, color: paintToolColor };
+    paintToolSpecRef.current = nextSpec;
+    if (!paintToolActiveRef.current) return;
+
+    const active = activePaintedWallRef.current;
+    if (active) {
+      // Live-update the currently clicked wall when user switches color or texture in the palette
+      const updated: ActivePaintedWallState = { ...active, appliedPaint: nextSpec };
+      activePaintedWallRef.current = updated;
+      setActivePaintedWall(updated);
+      onSetWallPaintRef.current(active.wallId, nextSpec);
+      controllerRef.current?.wallPaint.setPreview(active.wallId, nextSpec, 'selected');
+      requestRenderRef.current?.();
+    } else if (
+      hoveredPaintWallIdRef.current &&
+      !hoveredPaintWallIdRef.current.startsWith('blocked:')
+    ) {
+      controllerRef.current?.wallPaint.setPreview(
+        hoveredPaintWallIdRef.current,
+        nextSpec,
+        'hover'
+      );
+      requestRenderRef.current?.();
+    }
+  }, [paintToolTexture, paintToolColor]);
 
   useEffect(() => {
     const prevVisible = avatarVisibleRef.current;
@@ -2218,7 +2321,52 @@ export function BathroomViewport({
     };
     syncSelectionHighlightRef.current = syncSelectionHighlight;
 
+    const updatePaintOverlayPosition = () => {
+      const el = paintOverlayRef.current;
+      if (!el) return;
+      const active = activePaintedWallRef.current;
+      if (!active || !paintToolActiveRef.current || vrPanoModeRef.current) {
+        el.style.opacity = '0';
+        el.style.pointerEvents = 'none';
+        return;
+      }
+
+      _anchorWorld.set(active.anchorWorld[0], active.anchorWorld[1], active.anchorWorld[2]);
+      camera.getWorldDirection(_camDir);
+      const toDot = _worldDelta.copy(_anchorWorld).sub(camera.position).dot(_camDir);
+      if (toDot <= 0.05) {
+        el.style.opacity = '0';
+        el.style.pointerEvents = 'none';
+        return;
+      }
+
+      _anchorNdc.copy(_anchorWorld).project(camera);
+      if (_anchorNdc.z > 1) {
+        el.style.opacity = '0';
+        el.style.pointerEvents = 'none';
+        return;
+      }
+
+      const w = container.clientWidth || window.innerWidth;
+      const h = container.clientHeight || window.innerHeight;
+      const px = (_anchorNdc.x * 0.5 + 0.5) * w;
+      const py = (-_anchorNdc.y * 0.5 + 0.5) * h;
+
+      const popW = el.offsetWidth || 236;
+      const popH = el.offsetHeight || 82;
+      const pad = 12;
+
+      const clampedX = THREE.MathUtils.clamp(px - popW * 0.5, pad, Math.max(pad, w - popW - pad));
+      const clampedY = THREE.MathUtils.clamp(py - popH * 0.5, pad, Math.max(pad, h - popH - pad));
+
+      el.style.transform = `translate3d(${Math.round(clampedX)}px, ${Math.round(clampedY)}px, 0)`;
+      el.style.opacity = '1';
+      el.style.pointerEvents = 'auto';
+    };
+
     const updateOverlayPosition = () => {
+      updatePaintOverlayPosition();
+
       const el = overlayRef.current;
       if (!el) return;
       const activeObj = getActiveEditableObject(selectedIdRef.current);
@@ -2482,6 +2630,59 @@ export function BathroomViewport({
         return;
       }
 
+      // Paint Roller Mode: single click on any wall paints it permanently & opens on-wall Применить / Отменить
+      if (paintToolActiveRef.current) {
+        tapState.suppressWalkEvent = e;
+        tapState.lastTapTime = 0;
+        tapState.lastTapObjId = null;
+
+        const rect = domEl.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          _ndc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+          _ndc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+          const hit = bathroom.wallPaint.pickWallFromNdc(_ndc, camera, bathroom.scene);
+          if (hit && hit.blocked) {
+            setHoveredPaintWall({
+              wallId: hit.wallId,
+              roomName: hit.roomName,
+              wallName: hit.wallName,
+              blockedReason: hit.blockedReason ?? 'Плитку красить нельзя',
+            });
+            return;
+          }
+          if (hit) {
+            const spec: WallPaintSpec = { ...paintToolSpecRef.current };
+            const currentActive = activePaintedWallRef.current;
+            const prevPaint =
+              currentActive && currentActive.wallId === hit.wallId
+                ? currentActive.prevPaint
+                : designConfigRef.current.wallPaints?.[hit.wallId] ?? null;
+
+            const nextActive: ActivePaintedWallState = {
+              wallId: hit.wallId,
+              roomName: hit.roomName,
+              wallName: hit.wallName,
+              prevPaint,
+              appliedPaint: spec,
+              anchorWorld: [hit.anchorWorld.x, hit.anchorWorld.y, hit.anchorWorld.z],
+            };
+            activePaintedWallRef.current = nextActive;
+            hoveredPaintWallIdRef.current = hit.wallId;
+            setActivePaintedWall(nextActive);
+            setHoveredPaintWall({
+              wallId: hit.wallId,
+              roomName: hit.roomName,
+              wallName: hit.wallName,
+            });
+            onSetWallPaintRef.current(hit.wallId, spec);
+            bathroom.wallPaint.setPreview(hit.wallId, spec, 'selected');
+            requestRender();
+            requestAnimationFrame(() => requestRender());
+          }
+        }
+        return;
+      }
+
       // Prefer object under release point, falling back to object under press point (handles trigger-release wobble on thin fixtures)
       const upPicked = pickEditableAtClientPoint(e.clientX, e.clientY);
       const picked = upPicked ?? downPicked;
@@ -2518,7 +2719,7 @@ export function BathroomViewport({
     };
 
     const onDoubleClick = (e: MouseEvent) => {
-      if (vrPanoModeRef.current || xrPresenting) return;
+      if (vrPanoModeRef.current || xrPresenting || paintToolActiveRef.current) return;
       // Avoid double-handling when our jitter-tolerant pointerup recognizer just selected/deselected
       if (performance.now() - tapState.lastSelectActionTime < 260) return;
       tapState.lastTapTime = 0;
@@ -2678,9 +2879,19 @@ export function BathroomViewport({
       }
     };
 
-    // Keyboard: Esc exits move mode / deselects; Arrow keys nudge selected object in Move Mode
+    // Keyboard: Esc exits move mode / deselects / reverts active wall paint; Arrow keys nudge selected object in Move Mode
     const onSelectionKeyDown = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
+        return;
+      }
+      if (e.key === 'Escape' && activePaintedWallRef.current) {
+        e.preventDefault();
+        const active = activePaintedWallRef.current;
+        activePaintedWallRef.current = null;
+        setActivePaintedWall(null);
+        onSetWallPaintRef.current(active.wallId, active.prevPaint);
+        bathroom.wallPaint.setPreview(null, null);
+        requestRender();
         return;
       }
       if (e.key === 'Escape' && selectedIdRef.current) {
@@ -2906,11 +3117,85 @@ export function BathroomViewport({
       requestRender();
     };
 
-    // Real-time 3D Wall Hover Dimension Visualizer (throttled raycast on lightweight proxy boxes)
+    // Real-time 3D Wall Hover Dimension Visualizer & Paint Roller Wall Hover Live Preview
     const wallHoverNdc = new THREE.Vector2();
     let lastWallHoverMs = 0;
     const onWallHoverPointerMove = (e: PointerEvent) => {
       if (e.pointerType === 'touch') return;
+
+      // Paint Roller Mode: highlight & live-repaint hovered wall in real time
+      if (paintToolActiveRef.current) {
+        if (bathroom.wallHover.clearHover()) {
+          requestRender();
+        }
+        if (
+          xrPresenting ||
+          vrPanoModeRef.current ||
+          walkState.isDragging ||
+          panoState.isDragging ||
+          e.buttons !== 0
+        ) {
+          return;
+        }
+        const now = performance.now();
+        if (now - lastWallHoverMs < 24) return;
+        lastWallHoverMs = now;
+
+        const rect = domEl.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return;
+        wallHoverNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+        wallHoverNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+
+        const hit = bathroom.wallPaint.pickWallFromNdc(wallHoverNdc, camera, bathroom.scene);
+        const locked = activePaintedWallRef.current;
+
+        if (hit && hit.blocked) {
+          if (locked) {
+            bathroom.wallPaint.setPreview(locked.wallId, locked.appliedPaint, 'selected');
+          } else {
+            bathroom.wallPaint.setPreview(null, null);
+          }
+          const blockedKey = `blocked:${hit.wallId}`;
+          if (hoveredPaintWallIdRef.current !== blockedKey) {
+            hoveredPaintWallIdRef.current = blockedKey;
+            setHoveredPaintWall({
+              wallId: hit.wallId,
+              roomName: hit.roomName,
+              wallName: hit.wallName,
+              blockedReason: hit.blockedReason ?? 'Плитку красить нельзя',
+            });
+            requestRender();
+          }
+        } else if (hit) {
+          if (locked && hit.wallId === locked.wallId) {
+            bathroom.wallPaint.setPreview(locked.wallId, locked.appliedPaint, 'selected');
+          } else {
+            bathroom.wallPaint.setPreview(hit.wallId, paintToolSpecRef.current, 'hover');
+          }
+          if (hoveredPaintWallIdRef.current !== hit.wallId) {
+            hoveredPaintWallIdRef.current = hit.wallId;
+            setHoveredPaintWall({
+              wallId: hit.wallId,
+              roomName: hit.roomName,
+              wallName: hit.wallName,
+            });
+          }
+          requestRender();
+        } else {
+          if (locked) {
+            bathroom.wallPaint.setPreview(locked.wallId, locked.appliedPaint, 'selected');
+          } else {
+            bathroom.wallPaint.setPreview(null, null);
+          }
+          if (hoveredPaintWallIdRef.current !== null) {
+            hoveredPaintWallIdRef.current = null;
+            setHoveredPaintWall(null);
+            requestRender();
+          }
+        }
+        return;
+      }
+
       if (
         dimensionModeRef.current === 'off' ||
         xrPresenting ||
@@ -2949,6 +3234,19 @@ export function BathroomViewport({
     };
 
     const onWallHoverPointerLeave = () => {
+      if (paintToolActiveRef.current) {
+        const locked = activePaintedWallRef.current;
+        if (locked) {
+          bathroom.wallPaint.setPreview(locked.wallId, locked.appliedPaint, 'selected');
+        } else {
+          bathroom.wallPaint.setPreview(null, null);
+        }
+        if (hoveredPaintWallIdRef.current !== null) {
+          hoveredPaintWallIdRef.current = null;
+          setHoveredPaintWall(null);
+        }
+        requestRender();
+      }
       if (bathroom.wallHover.clearHover()) {
         requestRender();
       }
@@ -3433,6 +3731,26 @@ export function BathroomViewport({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const handleApplyPaintedWall = useCallback(() => {
+    const active = activePaintedWallRef.current;
+    if (!active) return;
+    onSetWallPaintRef.current(active.wallId, active.appliedPaint);
+    activePaintedWallRef.current = null;
+    setActivePaintedWall(null);
+    controllerRef.current?.wallPaint.setPreview(null, null);
+    requestRenderRef.current?.();
+  }, []);
+
+  const handleCancelPaintedWall = useCallback(() => {
+    const active = activePaintedWallRef.current;
+    if (!active) return;
+    onSetWallPaintRef.current(active.wallId, active.prevPaint);
+    activePaintedWallRef.current = null;
+    setActivePaintedWall(null);
+    controllerRef.current?.wallPaint.setPreview(null, null);
+    requestRenderRef.current?.();
+  }, []);
+
   const handleCloseSelection = useCallback(() => {
     setSelectedObj(null);
     setMoveMode(false);
@@ -3577,6 +3895,9 @@ export function BathroomViewport({
     );
   }
 
+  const activePaintTextureMeta =
+    WALL_PAINT_TEXTURES.find((t) => t.id === paintToolTexture) ?? WALL_PAINT_TEXTURES[0];
+
   return (
     <div className="relative h-full w-full">
       <div
@@ -3584,11 +3905,15 @@ export function BathroomViewport({
         className={`h-full w-full touch-none ${
           isDraggingObj
             ? 'cursor-grabbing'
-            : moveMode
-              ? 'cursor-move'
-              : walkMode
-                ? 'cursor-crosshair active:cursor-grabbing'
-                : 'cursor-grab active:cursor-grabbing'
+            : paintToolActive
+              ? hoveredPaintWall?.blockedReason
+                ? 'cursor-not-allowed'
+                : 'cursor-crosshair'
+              : moveMode
+                ? 'cursor-move'
+                : walkMode
+                  ? 'cursor-crosshair active:cursor-grabbing'
+                  : 'cursor-grab active:cursor-grabbing'
         }`}
       />
 
@@ -3603,6 +3928,107 @@ export function BathroomViewport({
         >
           -- FPS
         </span>
+      </div>
+
+      {/* Compact Top-Center Active Paint Roller Banner */}
+      {paintToolActive && !vrPanoMode && (
+        <div
+          className={`pointer-events-auto fixed top-3 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 border bg-[#171a19]/96 px-2.5 py-1.5 shadow-xl select-none sm:top-4 ${
+            hoveredPaintWall?.blockedReason
+              ? 'border-[#d4926a]/75'
+              : 'border-[#7a9181]/60'
+          }`}
+        >
+          <PaintRoller
+            className={`h-3.5 w-3.5 shrink-0 ${
+              hoveredPaintWall?.blockedReason ? 'text-[#e8a47c]' : 'text-[#9ce2b4]'
+            }`}
+          />
+          <span
+            className="h-3.5 w-3.5 shrink-0 border border-white/25"
+            style={{ backgroundColor: paintToolColor }}
+          />
+          <div className="flex flex-col leading-tight">
+            <span className="text-[11px] font-semibold text-[#f0efec]">
+              {hoveredPaintWall
+                ? `${hoveredPaintWall.roomName} · ${hoveredPaintWall.wallName}`
+                : `Валик · ${activePaintTextureMeta.shortLabel}`}
+            </span>
+            <span
+              className={`text-[9.5px] ${
+                hoveredPaintWall?.blockedReason ? 'font-medium text-[#f0b48f]' : 'text-[#9eb0a4]'
+              }`}
+            >
+              {hoveredPaintWall?.blockedReason
+                ? hoveredPaintWall.blockedReason
+                : activePaintedWall
+                  ? 'Выберите «Применить» или «Отменить» на стене'
+                  : 'Наведите на стену и нажмите, чтобы покрасить'}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => onExitPaintToolRef.current()}
+            className="ml-1 border border-white/15 bg-[#232926] px-2 py-1 text-[10.5px] font-medium text-[#e5ebe7] transition-colors hover:border-white/30 hover:bg-[#2d3530] hover:text-white"
+          >
+            Готово
+          </button>
+        </div>
+      )}
+
+      {/* Floating On-Wall «Применить» / «Отменить» Action Bar */}
+      <div
+        ref={paintOverlayRef}
+        style={{ opacity: 0, pointerEvents: 'none', willChange: 'transform, opacity' }}
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={(e) => e.stopPropagation()}
+        onDoubleClick={(e) => e.stopPropagation()}
+        className="fixed top-0 left-0 z-30 transition-opacity duration-100 select-none"
+      >
+        {activePaintedWall && paintToolActive && (
+          <div className="min-w-[232px] border border-[#e4b468]/55 bg-[#171a19]/96 shadow-2xl">
+            <div className="flex items-center justify-between gap-2 border-b border-white/10 px-2.5 py-1.5">
+              <div className="flex min-w-0 items-center gap-2">
+                <span
+                  className="h-3.5 w-3.5 shrink-0 border border-white/25"
+                  style={{ backgroundColor: activePaintedWall.appliedPaint.color }}
+                />
+                <div className="min-w-0">
+                  <div className="truncate text-[11px] leading-tight font-semibold text-[#f0efec]">
+                    {activePaintedWall.roomName} · {activePaintedWall.wallName}
+                  </div>
+                  <div className="truncate text-[9.5px] leading-tight text-[#a9b5ad]">
+                    {
+                      (
+                        WALL_PAINT_TEXTURES.find(
+                          (t) => t.id === activePaintedWall.appliedPaint.texture
+                        ) ?? WALL_PAINT_TEXTURES[0]
+                      ).label
+                    }
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-1.5 p-1.5">
+              <button
+                type="button"
+                onClick={handleApplyPaintedWall}
+                className="flex items-center justify-center gap-1 border border-[#7a9181]/80 bg-[#243329] px-2.5 py-1.5 text-[11px] font-semibold text-[#eef7f1] transition-colors hover:bg-[#2e4335] hover:text-white"
+              >
+                <Check className="h-3.5 w-3.5 text-[#9ce2b4]" />
+                <span>Применить</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleCancelPaintedWall}
+                className="flex items-center justify-center gap-1 border border-white/14 bg-[#222524] px-2.5 py-1.5 text-[11px] font-medium text-[#d8d6cf] transition-colors hover:border-[#c97e7e]/60 hover:bg-[#322222] hover:text-[#f5c8c8]"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                <span>Отменить</span>
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Non-blocking GLB Load Error Notice */}

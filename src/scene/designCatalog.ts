@@ -1,4 +1,5 @@
 import { FloorFinishId } from './dimensions';
+import { WallPaintsMap } from './wallPaintSystem';
 
 export type WallFinishId =
   | 'white_putty'
@@ -28,6 +29,7 @@ export interface DesignConfig {
   bedroom: BedroomStyleId;
   entryFurniture: boolean;
   curtains: boolean;
+  wallPaints?: WallPaintsMap;
 }
 
 export const DEFAULT_DESIGN_CONFIG: DesignConfig = {

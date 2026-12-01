@@ -39,12 +39,14 @@ import {
   createWallHoverVisualizer,
   WallHoverVisualizer,
 } from './wallHoverDimensions';
+import { createWallPaintSystem, WallPaintSystemHandle } from './wallPaintSystem';
 
 export interface BathroomSceneController {
   scene: THREE.Scene;
   materials: MaterialLibrary;
   navigation: SceneNavigationAdapter;
   wallHover: WallHoverVisualizer;
+  wallPaint: WallPaintSystemHandle;
   setPointLightsEnabled: (enabled: boolean) => void;
   setLightingMode: (mode: LightingMode) => void;
   setFloorFinish: (finishId: FloorFinishId) => void;
@@ -876,25 +878,33 @@ export function buildBathroomScene(
     }
   });
 
-  // Real-time 3D hover wall dimension visualizer (overlay stays dynamic while proxy hit boxes stay frozen)
-  const wallHover = createWallHoverVisualizer(
-    buildDemoWallSegments({
-      north: apartmentShell.cutawayGroups.north,
-      south: apartmentShell.cutawayGroups.south,
-      west: apartmentShell.cutawayGroups.west,
-      east: apartmentShell.cutawayGroups.east,
-      balcony: apartmentShell.cutawayGroups.balcony,
-      bathNorth: leftWallGroup,
-      bathSouth: rightWallGroup,
-      bathEast: backWallGroup,
-      bathWest: frontWallGroup,
-    }),
-    anisotropy
-  );
+  // Real-time 3D hover wall dimension visualizer & interactive per-wall paint roller system
+  const demoWallSegments = buildDemoWallSegments({
+    north: apartmentShell.cutawayGroups.north,
+    south: apartmentShell.cutawayGroups.south,
+    west: apartmentShell.cutawayGroups.west,
+    east: apartmentShell.cutawayGroups.east,
+    balcony: apartmentShell.cutawayGroups.balcony,
+    bathNorth: leftWallGroup,
+    bathSouth: rightWallGroup,
+    bathEast: backWallGroup,
+    bathWest: frontWallGroup,
+  });
+
+  const wallHover = createWallHoverVisualizer(demoWallSegments, anisotropy);
   scene.add(wallHover.group);
   wallHover.hitGroup.updateMatrixWorld(true);
 
+  const wallPaint = createWallPaintSystem(demoWallSegments, anisotropy);
+  scene.add(wallPaint.group);
+  wallPaint.group.updateMatrixWorld(true);
+
   let sceneDisposed = false;
+
+  const setDesignConfigWithPaints = (config: DesignConfig) => {
+    apartmentShell.setDesignConfig(config);
+    wallPaint.setCommittedPaints(config.wallPaints ?? {});
+  };
 
   const setObjectEdits = (edits: ObjectEditsMap, callbacks?: ObjectEditsCallbacks) => {
     applyObjectEdits(editableIndex, edits, variantMatCache, placedItemsGroup, {
@@ -910,6 +920,7 @@ export function buildBathroomScene(
   const dispose = () => {
     sceneDisposed = true;
     wallHover.dispose();
+    wallPaint.dispose();
     editableIndex.forEach((objs) => {
       for (const obj of objs) {
         const prevModel = obj.userData.variantModelGroup as THREE.Group | undefined;
@@ -948,15 +959,19 @@ export function buildBathroomScene(
     materials: mats,
     navigation: DEMO_NAVIGATION_ADAPTER,
     wallHover,
+    wallPaint,
     setLightingMode,
     setPointLightsEnabled,
     setFloorFinish: apartmentShell.setFloorFinish,
-    setDesignConfig: apartmentShell.setDesignConfig,
+    setDesignConfig: setDesignConfigWithPaints,
     setDimensionMode,
     setObjectEdits,
     getEditableObjects,
-    updateCutaway: (viewMode, cameraPos, activePreset) =>
-      updateCutaway(viewMode, cameraPos, activePreset as CameraPresetId),
+    updateCutaway: (viewMode, cameraPos, activePreset) => {
+      const changed = updateCutaway(viewMode, cameraPos, activePreset as CameraPresetId);
+      const paintChanged = wallPaint.syncCutawayVisibility();
+      return changed || paintChanged;
+    },
     updateBalconyDoor: apartmentShell.updateBalconyDoor,
     dispose,
   };

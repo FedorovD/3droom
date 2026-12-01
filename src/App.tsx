@@ -50,6 +50,13 @@ import {
 import { GyroStatus } from './scene/vrPanorama';
 import { AvatarHeightCm } from './scene/vrAvatar';
 import {
+  DEFAULT_WALL_PAINT_COLOR,
+  DEFAULT_WALL_PAINT_TEXTURE,
+  normalizeHexColor,
+  WallPaintSpec,
+  WallPaintTextureId,
+} from './scene/wallPaintSystem';
+import {
   deleteCustomApartment,
   listCustomApartments,
   loadActiveApartmentId,
@@ -198,9 +205,17 @@ export default function App() {
           wallFinish: bootDs.wallFinish,
           bedroomWallFinish: bootDs.bedroomWallFinish,
           ceilingStyle: bootDs.ceilingStyle,
+          ...(bootDs.wallPaints && Object.keys(bootDs.wallPaints).length > 0
+            ? { wallPaints: { ...bootDs.wallPaints } }
+            : {}),
         }
       : bootData.demoState.designConfig
   );
+  const [paintToolActive, setPaintToolActive] = useState(false);
+  const [paintToolTexture, setPaintToolTexture] = useState<WallPaintTextureId>(
+    DEFAULT_WALL_PAINT_TEXTURE
+  );
+  const [paintToolColor, setPaintToolColor] = useState<string>(DEFAULT_WALL_PAINT_COLOR);
   const [dimensionMode, setDimensionMode] = useState<DimensionMode>(
     bootData.demoState.dimensionMode
   );
@@ -319,6 +334,7 @@ export default function App() {
   const applyProjectState = useCallback((targetProject: CustomApartmentProject | null) => {
     setWalkMode(false);
     setVrPanoMode(false);
+    setPaintToolActive(false);
 
     if (!targetProject) {
       const demo = loadPersistedAppState();
@@ -357,6 +373,9 @@ export default function App() {
       wallFinish: ds.wallFinish,
       bedroomWallFinish: ds.bedroomWallFinish,
       ceilingStyle: ds.ceilingStyle,
+      ...(ds.wallPaints && Object.keys(ds.wallPaints).length > 0
+        ? { wallPaints: { ...ds.wallPaints } }
+        : {}),
     });
     setObjectEdits(onlyPlacedEdits);
     setVrViewpoint(vps[0]?.id ?? 'center');
@@ -709,6 +728,9 @@ export default function App() {
       ceilingStyle: designConfig.ceilingStyle,
       lightingMode,
       objectEdits: placedOnlyEdits,
+      ...(designConfig.wallPaints && Object.keys(designConfig.wallPaints).length > 0
+        ? { wallPaints: designConfig.wallPaints }
+        : {}),
     };
 
     const prevSig = JSON.stringify(activeApartment.designState ?? DEFAULT_APARTMENT_DESIGN_STATE);
@@ -738,6 +760,7 @@ export default function App() {
     designConfig.wallFinish,
     designConfig.bedroomWallFinish,
     designConfig.ceilingStyle,
+    designConfig.wallPaints,
     lightingMode,
     objectEdits,
   ]);
@@ -825,6 +848,46 @@ export default function App() {
     setDesignConfig((prev) => ({ ...prev, ...patch }));
   }, []);
 
+  const handleSetWallPaint = useCallback((wallId: string, spec: WallPaintSpec | null) => {
+    setDesignConfig((prev) => {
+      const nextMap = { ...(prev.wallPaints ?? {}) };
+      if (!spec) {
+        delete nextMap[wallId];
+      } else {
+        nextMap[wallId] = {
+          texture: spec.texture,
+          color: normalizeHexColor(spec.color),
+        };
+      }
+      const nextConfig: DesignConfig = { ...prev };
+      if (Object.keys(nextMap).length > 0) {
+        nextConfig.wallPaints = nextMap;
+      } else {
+        delete nextConfig.wallPaints;
+      }
+      return nextConfig;
+    });
+  }, []);
+
+  const handleClearAllWallPaints = useCallback(() => {
+    setDesignConfig((prev) => {
+      if (!prev.wallPaints || Object.keys(prev.wallPaints).length === 0) return prev;
+      const next = { ...prev };
+      delete next.wallPaints;
+      return next;
+    });
+  }, []);
+
+  const handleTogglePaintTool = useCallback(() => {
+    setPaintToolActive((prev) => {
+      const next = !prev;
+      if (next) {
+        setVrPanoMode(false);
+      }
+      return next;
+    });
+  }, []);
+
   const handleApplyConcept = useCallback((preset: CuratedDesignPreset) => {
     setFloorFinish(preset.floorFinish);
     setDesignConfig(preset.design);
@@ -834,6 +897,7 @@ export default function App() {
     setFloorFinish('screed');
     setDesignConfig(DEFAULT_DESIGN_CONFIG);
     setObjectEdits({});
+    setPaintToolActive(false);
   }, []);
 
   const handleMoveObject = useCallback(
@@ -1159,6 +1223,10 @@ export default function App() {
           handleCloseSharePanel();
           return;
         }
+        if (paintToolActive) {
+          setPaintToolActive(false);
+          return;
+        }
         if (vrPanoMode) {
           handleToggleVrPanoMode();
           return;
@@ -1184,6 +1252,7 @@ export default function App() {
     catalogModalOpen,
     studioModal.open,
     printPlanOpen,
+    paintToolActive,
     handleCloseSharePanel,
     handleSelectPreset,
     handleToggleVrPanoMode,
@@ -1246,6 +1315,11 @@ export default function App() {
         avatarHeightCm={avatarHeightCm}
         placeAvatarTrigger={placeAvatarTrigger}
         onHideAvatar={handleHideAvatar}
+        paintToolActive={paintToolActive}
+        paintToolTexture={paintToolTexture}
+        paintToolColor={paintToolColor}
+        onSetWallPaint={handleSetWallPaint}
+        onExitPaintTool={() => setPaintToolActive(false)}
       />
 
       <ControlDock
@@ -1316,6 +1390,13 @@ export default function App() {
         onChangeAvatarHeightCm={setAvatarHeightCm}
         onPlaceAvatarBeforeView={handlePlaceAvatarBeforeView}
         onOpenPrintPlan={() => setPrintPlanOpen(true)}
+        paintToolActive={paintToolActive}
+        onTogglePaintTool={handleTogglePaintTool}
+        paintToolTexture={paintToolTexture}
+        onChangePaintToolTexture={setPaintToolTexture}
+        paintToolColor={paintToolColor}
+        onChangePaintToolColor={setPaintToolColor}
+        onClearAllWallPaints={handleClearAllWallPaints}
       />
 
       <CatalogManagerModal

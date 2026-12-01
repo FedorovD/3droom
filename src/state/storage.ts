@@ -29,6 +29,7 @@ import {
   DEFAULT_AVATAR_HEIGHT_CM,
   sanitizeAvatarHeightCm,
 } from '../scene/vrAvatar';
+import { sanitizeWallPaints } from '../scene/wallPaintSystem';
 
 const APP_STATE_KEY = 'interior_3d_state_v1';
 const CAMERA_STATE_KEY = 'interior_3d_camera_v1';
@@ -200,6 +201,8 @@ export function sanitizeAppState(
       ? 'same'
       : pickFromSet(bedroomWallRaw, VALID_WALL_FINISHES, base.designConfig.bedroomWallFinish);
 
+  const wallPaints = sanitizeWallPaints(rawDesign.wallPaints);
+
   const designConfig: DesignConfig = {
     wallFinish: pickFromSet(rawDesign.wallFinish, VALID_WALL_FINISHES, base.designConfig.wallFinish),
     bedroomWallFinish,
@@ -216,6 +219,7 @@ export function sanitizeAppState(
       typeof rawDesign.curtains === 'boolean'
         ? rawDesign.curtains
         : base.designConfig.curtains,
+    ...(Object.keys(wallPaints).length > 0 ? { wallPaints } : {}),
   };
 
   const objectEdits: ObjectEditsMap = {};

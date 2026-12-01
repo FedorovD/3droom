@@ -30,6 +30,7 @@ import {
   WallDimensionSegment,
   WallOpeningDim,
 } from './wallHoverDimensions';
+import { createWallPaintSystem } from './wallPaintSystem';
 
 const EXT_WALL_T = 0.26;
 const INT_WALL_T = 0.12;
@@ -747,26 +748,37 @@ export function buildCustomApartmentScene(
         room.kind !== 'balcony' &&
         intervals.some((iv) => iv.kind === 'shared' && iv.neighborRoom?.kind !== 'balcony');
       const faceInset = isSharedInteriorWall ? INT_WALL_T * 0.5 : 0;
-      const mappedOpenings: WallOpeningDim[] = wallOpenings.map((sp) => ({
-        startM: sp.a,
-        endM: sp.b,
-        kind:
+      const mappedOpenings: WallOpeningDim[] = wallOpenings.map((sp) => {
+        const meta = OPENING_KIND_META[sp.opening.kind];
+        const opH = Math.min(H - 0.14, sp.opening.heightM ?? meta.defaultHeightM);
+        const sillY =
           sp.opening.kind === 'window'
-            ? 'window'
-            : sp.opening.kind === 'arch'
-              ? 'arch'
-              : 'door',
-        label:
-          sp.opening.kind === 'window'
-            ? 'Окно'
-            : sp.opening.kind === 'arch'
-              ? 'Арка'
-              : sp.opening.kind === 'balcony_door'
-                ? 'Балкон'
-                : sp.opening.kind === 'entry_door'
-                  ? 'Вход'
-                  : 'Дверь',
-      }));
+            ? Math.min(H - 0.6, sp.opening.sillM ?? meta.defaultSillM)
+            : 0;
+        const topY = Math.min(H - 0.1, sillY + opH);
+        return {
+          startM: sp.a,
+          endM: sp.b,
+          kind:
+            sp.opening.kind === 'window'
+              ? 'window'
+              : sp.opening.kind === 'arch'
+                ? 'arch'
+                : 'door',
+          label:
+            sp.opening.kind === 'window'
+              ? 'Окно'
+              : sp.opening.kind === 'arch'
+                ? 'Арка'
+                : sp.opening.kind === 'balcony_door'
+                  ? 'Балкон'
+                  : sp.opening.kind === 'entry_door'
+                    ? 'Вход'
+                    : 'Дверь',
+          bottomY: sillY,
+          topY,
+        };
+      });
       const segNormal: [number, number, number] =
         wall === 'north'
           ? [0, 0, 1]
@@ -792,6 +804,7 @@ export function buildCustomApartmentScene(
               ? [room.x + faceInset, 0, room.z + room.depth]
               : [room.x + room.width - faceInset, 0, room.z + room.depth];
 
+      const isTiledBathroom = room.kind === 'bathroom';
       wallHoverSegments.push({
         id: `${room.id}_${wall}`,
         roomName: room.name,
@@ -803,6 +816,8 @@ export function buildCustomApartmentScene(
         hitDepth: isExteriorOnly ? EXT_WALL_T : INT_WALL_T * 0.5,
         cutawayGroup: isExteriorOnly ? extTargetGroup : undefined,
         openings: mappedOpenings.length > 0 ? mappedOpenings : undefined,
+        paintable: !isBalconyRailing && !isTiledBathroom,
+        nonPaintableReason: isTiledBathroom ? 'Плитку красить нельзя' : undefined,
       });
 
       for (const iv of intervals) {
@@ -1173,7 +1188,16 @@ export function buildCustomApartmentScene(
   scene.add(wallHover.group);
   wallHover.hitGroup.updateMatrixWorld(true);
 
+  const wallPaint = createWallPaintSystem(wallHoverSegments, anisotropy);
+  scene.add(wallPaint.group);
+  wallPaint.group.updateMatrixWorld(true);
+
   let sceneDisposed = false;
+
+  const setDesignConfigWithPaints = (config: DesignConfig) => {
+    setDesignConfig(config);
+    wallPaint.setCommittedPaints(config.wallPaints ?? {});
+  };
 
   const setObjectEdits = (edits: ObjectEditsMap, callbacks?: ObjectEditsCallbacks) => {
     applyObjectEdits(editableIndex, edits, variantMatCache, placedItemsGroup, {
@@ -1192,6 +1216,7 @@ export function buildCustomApartmentScene(
   const dispose = () => {
     sceneDisposed = true;
     wallHover.dispose();
+    wallPaint.dispose();
     editableIndex.forEach((objs) => {
       for (const obj of objs) {
         const prevModel = obj.userData.variantModelGroup as THREE.Group | undefined;
@@ -1233,14 +1258,19 @@ export function buildCustomApartmentScene(
     materials: mats,
     navigation,
     wallHover,
+    wallPaint,
     setLightingMode,
     setPointLightsEnabled,
     setFloorFinish,
-    setDesignConfig,
+    setDesignConfig: setDesignConfigWithPaints,
     setDimensionMode,
     setObjectEdits,
     getEditableObjects,
-    updateCutaway,
+    updateCutaway: (viewMode, cameraPos, activePreset) => {
+      const changed = updateCutaway(viewMode, cameraPos, activePreset);
+      const paintChanged = wallPaint.syncCutawayVisibility();
+      return changed || paintChanged;
+    },
     updateBalconyDoor: () => false,
     dispose,
   };

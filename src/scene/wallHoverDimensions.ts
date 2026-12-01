@@ -6,6 +6,9 @@ export interface WallOpeningDim {
   endM: number;
   kind: 'window' | 'door' | 'arch';
   label?: string;
+  bottomY?: number;
+  topY?: number;
+  cornerRadius?: number;
 }
 
 export interface WallDimensionSegment {
@@ -19,6 +22,8 @@ export interface WallDimensionSegment {
   hitDepth?: number;
   cutawayGroup?: THREE.Object3D;
   openings?: WallOpeningDim[];
+  paintable?: boolean;
+  nonPaintableReason?: string;
 }
 
 export interface WallHoverVisualizer {
@@ -1113,8 +1118,22 @@ export function buildDemoWallSegments(cutaway: {
       hitDepth: APT.EXT_T,
       cutawayGroup: cutaway.south,
       openings: [
-        { startM: APT.WIN_LIV_X0 - APT.X2, endM: APT.WIN_LIV_X1 - APT.X2, kind: 'window', label: 'Окно' },
-        { startM: APT.BALC_DOOR_X0 - APT.X2, endM: APT.BALC_DOOR_X1 - APT.X2, kind: 'door', label: 'Балкон' },
+        {
+          startM: APT.WIN_LIV_X0 - APT.X2,
+          endM: APT.WIN_LIV_X1 - APT.X2,
+          kind: 'window',
+          label: 'Окно',
+          bottomY: APT.WIN_SILL_Y,
+          topY: APT.WIN_TOP_Y,
+        },
+        {
+          startM: APT.BALC_DOOR_X0 - APT.X2,
+          endM: APT.BALC_DOOR_X1 - APT.X2,
+          kind: 'door',
+          label: 'Балкон',
+          bottomY: 0,
+          topY: APT.WIN_TOP_Y,
+        },
       ],
     },
     {
@@ -1132,6 +1151,9 @@ export function buildDemoWallSegments(cutaway: {
           endM: APT.Z_KIT_PORTAL_S - APT.Z_HALL_CLOSET_N,
           kind: 'arch',
           label: 'Арка',
+          bottomY: 0,
+          topY: H - 0.21,
+          cornerRadius: 0.42,
         },
       ],
     },
@@ -1197,6 +1219,9 @@ export function buildDemoWallSegments(cutaway: {
           endM: APT.Z_KIT_PORTAL_S - fridgeBackZ,
           kind: 'arch',
           label: 'Арка',
+          bottomY: 0,
+          topY: H - 0.21,
+          cornerRadius: 0.42,
         },
       ],
     },
@@ -1259,6 +1284,8 @@ export function buildDemoWallSegments(cutaway: {
           endM: APT.X_ARCH_R - APT.X_HALL_W,
           kind: 'arch',
           label: 'Арка',
+          bottomY: 0,
+          topY: APT.ARCH_H,
         },
       ],
     },
@@ -1297,7 +1324,7 @@ export function buildDemoWallSegments(cutaway: {
       ],
     },
 
-    // --- САНУЗЕЛ ---
+    // --- САНУЗЕЛ (облицован плиткой — покраска запрещена) ---
     {
       id: 'bath_north',
       roomName: 'Санузел',
@@ -1308,6 +1335,8 @@ export function buildDemoWallSegments(cutaway: {
       normal: [0, 0, 1],
       hitDepth: APT.EXT_T,
       cutawayGroup: cutaway.bathNorth,
+      paintable: false,
+      nonPaintableReason: 'Плитку красить нельзя',
     },
     {
       id: 'bath_tub_wall',
@@ -1319,6 +1348,8 @@ export function buildDemoWallSegments(cutaway: {
       normal: [-1, 0, 0],
       hitDepth: APT.EXT_T,
       cutawayGroup: cutaway.bathEast,
+      paintable: false,
+      nonPaintableReason: 'Плитку красить нельзя',
     },
     {
       id: 'bath_shower_zone',
@@ -1330,6 +1361,8 @@ export function buildDemoWallSegments(cutaway: {
       normal: [-1, 0, 0],
       hitDepth: APT.EXT_T,
       cutawayGroup: cutaway.bathEast,
+      paintable: false,
+      nonPaintableReason: 'Плитку красить нельзя',
     },
     {
       id: 'bath_box_depth',
@@ -1341,6 +1374,8 @@ export function buildDemoWallSegments(cutaway: {
       normal: [0, 0, -1],
       hitDepth: 0.08,
       cutawayGroup: cutaway.bathEast,
+      paintable: false,
+      nonPaintableReason: 'Плитку красить нельзя',
     },
     {
       id: 'bath_sink_wall',
@@ -1352,6 +1387,8 @@ export function buildDemoWallSegments(cutaway: {
       normal: [-1, 0, 0],
       hitDepth: ROOM.COL_Z,
       cutawayGroup: cutaway.bathEast,
+      paintable: false,
+      nonPaintableReason: 'Плитку красить нельзя',
     },
     {
       id: 'bath_south',
@@ -1363,6 +1400,8 @@ export function buildDemoWallSegments(cutaway: {
       normal: [0, 0, -1],
       hitDepth: ROOM.LEDGE_DEPTH,
       cutawayGroup: cutaway.bathSouth,
+      paintable: false,
+      nonPaintableReason: 'Плитку красить нельзя',
     },
     {
       id: 'bath_west',
@@ -1377,6 +1416,8 @@ export function buildDemoWallSegments(cutaway: {
       openings: [
         { startM: ROOM.DOOR_X0, endM: ROOM.DOOR_X1, kind: 'door', label: 'Дверь' },
       ],
+      paintable: false,
+      nonPaintableReason: 'Плитку красить нельзя',
     },
 
     // --- БАЛКОН ---
@@ -1390,6 +1431,7 @@ export function buildDemoWallSegments(cutaway: {
       normal: [0, 0, -1],
       hitDepth: 0.12,
       cutawayGroup: cutaway.balcony,
+      paintable: false,
     },
   ];
 }

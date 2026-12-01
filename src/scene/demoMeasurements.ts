@@ -380,7 +380,7 @@ export function applyDemoMeasurements(raw: Partial<DemoMeasurements> | null | un
   // 1. Ceiling height & vertical opening safety clamps
   ROOM.H = m.ceilingH;
   APT.H = m.ceilingH;
-  APT.WIN_TOP_Y = round3(Math.min(2.46, m.ceilingH - 0.22));
+  APT.WIN_TOP_Y = round3(Math.min(2.72, m.ceilingH - 0.2));
   APT.ARCH_H = round3(Math.min(2.26, m.ceilingH - 0.25));
   APT.ENTRY_DOOR_H = round3(Math.min(2.1, m.ceilingH - 0.25));
 
@@ -422,15 +422,23 @@ export function applyDemoMeasurements(raw: Partial<DemoMeasurements> | null | un
   APT.X3 = round3(APT.X2 + m.livWidth);
   APT.X4 = round3(APT.X3 + APT.INT_T);
 
-  // Living Room South window & balcony door (keep inside X2 + 0.12 .. X3 - 0.12)
+  // Living Room South window & balcony door (keep clear flat wall gap past SW riser box & exact SE wall)
   const livInnerSpan = APT.X3 - APT.X2;
   const pilaster = 0.3;
-  const maxCombinedOpenings = Math.max(1.3, livInnerSpan - 0.54);
+  const seSideTarget = round3(0.795 + APT.LIV_SE_RISER_W); // 1.10 m measured East side (79.5 wall + 30.5 SE box)
+  const minLeftPier = round3(APT.LIV_RISER_W + 0.08); // Always keep clear wall gap between SW riser box & window reveal
+  const maxCombinedOpenings = Math.max(1.3, livInnerSpan - minLeftPier - pilaster - 0.14);
   const combined = m.livWinW + m.balcDoorW;
   const scale = combined > maxCombinedOpenings ? maxCombinedOpenings / combined : 1;
   const effLivWinW = round3(m.livWinW * scale);
   const effBalcDoorW = round3(m.balcDoorW * scale);
-  const leftPier = round3(Math.min(0.18, Math.max(0.12, (livInnerSpan - effLivWinW - pilaster - effBalcDoorW) * 0.5)));
+  const freePierSpan = Math.max(0, livInnerSpan - effLivWinW - pilaster - effBalcDoorW);
+  const rawLeftPier = round3(freePierSpan - seSideTarget);
+  const leftPier = round3(
+    rawLeftPier >= minLeftPier
+      ? Math.min(0.65, rawLeftPier)
+      : Math.max(minLeftPier, Math.min(freePierSpan - 0.14, freePierSpan * 0.35))
+  );
 
   APT.WIN_LIV_X0 = round3(APT.X2 + leftPier);
   APT.WIN_LIV_X1 = round3(APT.WIN_LIV_X0 + effLivWinW);

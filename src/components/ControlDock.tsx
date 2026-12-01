@@ -15,6 +15,7 @@ import {
   Maximize2,
   Minimize2,
   Moon,
+  PaintRoller,
   Pencil,
   Plus,
   Printer,
@@ -80,6 +81,11 @@ import {
 } from '../scene/objectCatalog';
 import { GyroStatus } from '../scene/vrPanorama';
 import { AVATAR_HEIGHT_PRESETS, AvatarHeightCm } from '../scene/vrAvatar';
+import {
+  WALL_PAINT_PALETTE,
+  WALL_PAINT_TEXTURES,
+  WallPaintTextureId,
+} from '../scene/wallPaintSystem';
 import { DesignTab, WallZoneTab } from '../state/storage';
 
 export interface SharePanelState {
@@ -162,6 +168,13 @@ interface ControlDockProps {
   onChangeAvatarHeightCm: (heightCm: AvatarHeightCm) => void;
   onPlaceAvatarBeforeView: () => void;
   onOpenPrintPlan: () => void;
+  paintToolActive: boolean;
+  onTogglePaintTool: () => void;
+  paintToolTexture: WallPaintTextureId;
+  onChangePaintToolTexture: (texture: WallPaintTextureId) => void;
+  paintToolColor: string;
+  onChangePaintToolColor: (color: string) => void;
+  onClearAllWallPaints: () => void;
 }
 
 export function ControlDock({
@@ -232,6 +245,13 @@ export function ControlDock({
   onChangeAvatarHeightCm,
   onPlaceAvatarBeforeView,
   onOpenPrintPlan,
+  paintToolActive,
+  onTogglePaintTool,
+  paintToolTexture,
+  onChangePaintToolTexture,
+  paintToolColor,
+  onChangePaintToolColor,
+  onClearAllWallPaints,
 }: ControlDockProps) {
   void catalogVersion;
   void currentRoom;
@@ -923,11 +943,210 @@ export function ControlDock({
               <div className="overflow-y-auto p-2.5">
                 {activeTab === 'finishes' ? (
                   <div className="flex flex-col gap-3.5">
+                    {/* Section 0: Paint Roller Tool — Per-Wall Interactive Painting */}
+                    <section aria-label="Валик покраски стен">
+                      <div className="mb-1.5 flex items-center justify-between gap-2">
+                        <h2 className="text-[10px] font-semibold tracking-wide text-[#b5b3ac] uppercase">
+                          Покраска стен · Валик
+                        </h2>
+                        {Object.keys(designConfig.wallPaints ?? {}).length > 0 && (
+                          <span className="font-mono-nums text-[10px] text-[#9ce2b4]">
+                            {Object.keys(designConfig.wallPaints ?? {}).length} ст.
+                          </span>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={onTogglePaintTool}
+                        aria-pressed={paintToolActive}
+                        className={`flex w-full items-center justify-between gap-2 border px-2.5 py-2 text-left transition-colors ${
+                          paintToolActive
+                            ? 'border-[#7a9181] bg-[#223027] text-[#f3f6f4]'
+                            : 'border-white/12 bg-[#1c201e] text-[#dfddd6] hover:border-white/25 hover:bg-[#232826]'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2">
+                          <span
+                            className={`flex h-6 w-6 shrink-0 items-center justify-center border ${
+                              paintToolActive
+                                ? 'border-[#9ce2b4]/70 bg-[#2d4234] text-[#b8f0cb]'
+                                : 'border-white/12 bg-[#161918] text-[#aebbb2]'
+                            }`}
+                          >
+                            <PaintRoller className="h-3.5 w-3.5" />
+                          </span>
+                          <div className="min-w-0">
+                            <div className="text-[11px] leading-tight font-semibold">
+                              {paintToolActive ? 'Валик активен' : 'Взять валик'}
+                            </div>
+                            <div className="text-[9.5px] leading-tight text-[#9ea9a1]">
+                              {paintToolActive
+                                ? 'Наведите на стену и нажмите'
+                                : 'Выборочная покраска любой стены'}
+                            </div>
+                          </div>
+                        </div>
+                        <span
+                          className="h-4 w-4 shrink-0 border border-white/25"
+                          style={{ backgroundColor: paintToolColor }}
+                        />
+                      </button>
+
+                      {paintToolActive && (
+                        <div className="mt-1.5 flex flex-col gap-2 border border-[#7a9181]/45 bg-[#161918] p-2">
+                          {/* Texture Selector */}
+                          <div>
+                            <div className="mb-1 text-[9.5px] font-semibold tracking-wide text-[#9e9c95] uppercase">
+                              Текстура покрытия
+                            </div>
+                            <div className="grid grid-cols-2 gap-1">
+                              {WALL_PAINT_TEXTURES.map((tex) => {
+                                const isSel = paintToolTexture === tex.id;
+                                const swatchStyle: React.CSSProperties =
+                                  tex.id === 'smooth_matte'
+                                    ? {
+                                        backgroundColor: paintToolColor,
+                                      }
+                                    : tex.id === 'textured_paint'
+                                      ? {
+                                          backgroundImage:
+                                            'radial-gradient(rgba(255,255,255,0.26) 1px, transparent 1px), radial-gradient(rgba(0,0,0,0.2) 1px, transparent 1px)',
+                                          backgroundSize: '4px 4px',
+                                          backgroundPosition: '0 0, 2px 2px',
+                                          backgroundColor: paintToolColor,
+                                        }
+                                      : tex.id === 'decorative_plaster'
+                                        ? {
+                                            background: `linear-gradient(125deg, ${paintToolColor} 0%, rgba(255,255,255,0.24) 38%, ${paintToolColor} 58%, rgba(0,0,0,0.24) 100%), ${paintToolColor}`,
+                                          }
+                                        : tex.id === 'satin_silk'
+                                          ? {
+                                              background: `linear-gradient(110deg, rgba(0,0,0,0.14) 0%, rgba(255,255,255,0.42) 32%, rgba(0,0,0,0.12) 55%, rgba(255,255,255,0.34) 80%, rgba(0,0,0,0.14) 100%), ${paintToolColor}`,
+                                            }
+                                          : tex.id === 'microcement'
+                                            ? {
+                                                backgroundImage:
+                                                  'radial-gradient(circle at 25% 40%, rgba(255,255,255,0.22), transparent 55%), radial-gradient(circle at 75% 65%, rgba(0,0,0,0.26), transparent 60%)',
+                                                backgroundColor: paintToolColor,
+                                              }
+                                            : {
+                                                backgroundImage:
+                                                  'repeating-linear-gradient(0deg, rgba(0,0,0,0.22) 0px, rgba(0,0,0,0.22) 1px, transparent 1px, transparent 3px, rgba(255,255,255,0.16) 3px, rgba(255,255,255,0.16) 4px)',
+                                                backgroundColor: paintToolColor,
+                                              };
+                                return (
+                                  <button
+                                    key={tex.id}
+                                    type="button"
+                                    onClick={() => onChangePaintToolTexture(tex.id)}
+                                    className={`flex flex-col border px-2 py-1.5 text-left transition-colors ${
+                                      isSel
+                                        ? 'border-[#7a9181] bg-[#222d26] text-[#f0efec]'
+                                        : 'border-white/10 bg-[#1c201e] text-[#c7c5be] hover:border-white/22 hover:bg-[#232725]'
+                                    }`}
+                                  >
+                                    <div className="mb-1 flex items-center justify-between gap-1.5">
+                                      <span
+                                        className="h-3.5 w-8 border border-white/20"
+                                        style={swatchStyle}
+                                      />
+                                      {isSel && (
+                                        <Check className="h-3 w-3 shrink-0 text-[#9ce2b4]" />
+                                      )}
+                                    </div>
+                                    <span className="text-[10.5px] leading-tight font-semibold">
+                                      {tex.label}
+                                    </span>
+                                    <span className="mt-0.5 text-[9px] leading-tight text-[#8f948f]">
+                                      {tex.subtitle}
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+
+                          {/* Color Palette Grid + Custom Color Picker */}
+                          <div>
+                            <div className="mb-1 flex items-center justify-between gap-2">
+                              <span className="text-[9.5px] font-semibold tracking-wide text-[#9e9c95] uppercase">
+                                Палитра цветов
+                              </span>
+                              <span className="truncate text-[9.5px] text-[#aebbb2]">
+                                {WALL_PAINT_PALETTE.find(
+                                  (c) => c.hex.toLowerCase() === paintToolColor.toLowerCase()
+                                )?.name ?? paintToolColor.toUpperCase()}
+                              </span>
+                            </div>
+                            <div className="grid grid-cols-8 gap-1">
+                              {WALL_PAINT_PALETTE.map((swatch) => {
+                                const isSel =
+                                  swatch.hex.toLowerCase() === paintToolColor.toLowerCase();
+                                return (
+                                  <button
+                                    key={swatch.hex}
+                                    type="button"
+                                    title={`${swatch.name} (${swatch.hex.toUpperCase()})`}
+                                    aria-label={swatch.name}
+                                    onClick={() => onChangePaintToolColor(swatch.hex)}
+                                    className={`relative h-6 w-full border transition-transform ${
+                                      isSel
+                                        ? 'z-10 scale-105 border-white ring-1 ring-[#9ce2b4]'
+                                        : 'border-white/15 hover:scale-105 hover:border-white/55'
+                                    }`}
+                                    style={{ backgroundColor: swatch.hex }}
+                                  />
+                                );
+                              })}
+                            </div>
+
+                            <label className="mt-1.5 flex cursor-pointer items-center justify-between gap-2 border border-white/10 bg-[#1b1f1e] px-2 py-1 transition-colors hover:border-white/25">
+                              <span className="text-[10px] text-[#c7c5be]">
+                                Свой оттенок из палитры
+                              </span>
+                              <div className="flex items-center gap-1.5">
+                                <span className="font-mono-nums text-[10px] text-[#9eb0a4]">
+                                  {paintToolColor.toUpperCase()}
+                                </span>
+                                <input
+                                  type="color"
+                                  value={paintToolColor}
+                                  onChange={(e) => onChangePaintToolColor(e.target.value)}
+                                  aria-label="Выбрать произвольный цвет покраски стен"
+                                  className="h-4 w-6 cursor-pointer border-0 bg-transparent p-0"
+                                />
+                              </div>
+                            </label>
+                          </div>
+
+                          <p className="border-l-2 border-[#7a9181]/60 bg-[#1b201e] px-2 py-1 text-[9.5px] leading-snug text-[#b7c0ba]">
+                            Наведите курсор на любую стену для предпросмотра. Нажмите — стена
+                            перекрасится, а на ней появятся кнопки «Применить» и «Отменить».
+                          </p>
+                        </div>
+                      )}
+
+                      {Object.keys(designConfig.wallPaints ?? {}).length > 0 && (
+                        <button
+                          type="button"
+                          onClick={onClearAllWallPaints}
+                          className="mt-1.5 flex w-full items-center justify-center gap-1.5 border border-white/10 bg-[#1a1d1c] px-2 py-1 text-[10px] font-medium text-[#c5bbb7] transition-colors hover:border-[#c97e7e]/50 hover:bg-[#2a1d1d] hover:text-[#f2c8c8]"
+                        >
+                          <RotateCcw className="h-3 w-3" />
+                          <span>
+                            Сбросить покраску стен (
+                            {Object.keys(designConfig.wallPaints ?? {}).length})
+                          </span>
+                        </button>
+                      )}
+                    </section>
+
                     {/* Section 1: 10 Wall Paint & Plaster Finishes (Split Living/Kitchen vs Bedroom) */}
                     <section aria-label="Отделка стен">
                       <div className="mb-1.5 flex items-baseline justify-between gap-2">
                         <h2 className="text-[10px] font-semibold tracking-wide text-[#b5b3ac] uppercase">
-                          Стены под покраску (10)
+                          Базовая отделка стен (10)
                         </h2>
                         <span className="font-mono-nums text-[10px] text-[#8d9c92]">
                           {editingWallOption.code}

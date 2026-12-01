@@ -27,6 +27,7 @@ import {
 import { CEILING_STYLES, WALL_FINISHES } from '../scene/designCatalog';
 import { FLOOR_FINISHES } from '../scene/dimensions';
 import { isPlacedObjectId, ObjectEditsMap, ObjectEditState } from '../scene/editableObjects';
+import { sanitizeWallPaints } from '../scene/wallPaintSystem';
 import { migrateLegacyStorageKey } from './storage';
 
 const COLLECTION_NAME = 'customApartments';
@@ -328,6 +329,9 @@ export function sanitizeCustomApartment(raw: unknown): CustomApartmentProject | 
           ? (ds.lightingMode as ApartmentDesignState['lightingMode'])
           : DEFAULT_APARTMENT_DESIGN_STATE.lightingMode,
       objectEdits: sanitizeObjectEditsListToMap(ds.objectEdits),
+      ...(ds.wallPaints && Object.keys(sanitizeWallPaints(ds.wallPaints)).length > 0
+        ? { wallPaints: sanitizeWallPaints(ds.wallPaints) }
+        : {}),
     };
   }
 

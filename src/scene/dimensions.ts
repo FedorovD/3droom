@@ -186,7 +186,7 @@ export const APT = {
   // Bedroom doorway on partition X1..X2 (750 mm from North wall Z1 = 1.55, 900 mm door frame width -> exact 3800 mm TV wall to SW riser box at Z2 - 0.14 = 7.00)
   BED_DOOR_Z0: 2.3,
   BED_DOOR_Z1: 3.2,
-  LIV_RISER_W: 0.23, // Living Room SW vertical heating pipe riser box width along X (23 cm wide front face parallel to window wall)
+  LIV_RISER_W: 0.18, // Living Room SW vertical heating pipe riser box width along X (18 cm wide; leaves 14 cm flat pier to window reveal)
   LIV_RISER_D: 0.14, // Living Room SW vertical heating pipe riser box depth along Z (14 cm; front face at Z2 - 0.14 = 7.00 -> exact 380 cm TV wall)
   LIV_SE_RISER_W: 0.305, // Living Room SE vertical pipe riser box width along X (30.5 cm to archway partition wall X3)
   LIV_SE_RISER_D: 0.13, // Living Room SE vertical pipe riser box depth along Z (13 cm projection into room from South wall Z2)
@@ -200,11 +200,11 @@ export const APT = {
   WIN_BED2_Z0: 3.22,
   WIN_BED2_Z1: 4.22,
   WIN_SILL_Y: 0.85,
-  WIN_TOP_Y: 2.46,
+  WIN_TOP_Y: 2.72, // Tall Stalinist window/balcony opening top (20 cm finished header below 2.92 m suspended ceiling)
 
   // 2) Living Room South window + balcony door (X2 = 3.42 .. X3 = 7.25 = 383 cm total:
-  //    32 SW riser+pier + 101 window + 30 pilaster + 110 balcony door + 79.5 flat wall + 30.5 SE pipe box = 383 cm)
-  WIN_LIV_X0: 3.74, // X2 (3.42) + 0.23 SW pipe riser box + 0.09 flat window pier (32 cm total from TV wall)
+  //    32 (18 SW riser + 14 flat pier) + 101 window + 30 pilaster + 110 balcony door + 79.5 flat wall + 30.5 SE pipe box = 383 cm)
+  WIN_LIV_X0: 3.74, // X2 (3.42) + 0.18 SW pipe riser box + 0.14 flat window pier (32 cm total from TV wall)
   WIN_LIV_X1: 4.75, // 3.74 + 1.01 = 4.75 (leaves exact 30 cm pilaster pier to BALC_DOOR_X0 = 5.05)
   BALC_DOOR_X0: 5.05, // 4.75 + 0.30 = 5.05 (30 cm fluted pilaster pier between window & balcony opening)
   BALC_DOOR_X1: 6.15, // 5.05 + 1.10 = 6.15 (110 cm balcony opening; 79.5 cm flat wall to SE riser box + 30.5 cm box = 110 cm to X3 7.25)

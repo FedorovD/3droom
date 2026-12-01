@@ -302,9 +302,9 @@ function createBalconyDoor(
   g.add(top, bot, left, right);
 
   // 2) Full-width upper horizontal transom (верхняя фрамуга)
-  const transomH = 0.42;
+  const transomH = 0.5;
   const impostT = 0.056;
-  const impostY = halfH - transomH; // ~1.92 m world Y
+  const impostY = halfH - transomH; // ~2.22 m world Y for 2.72 m opening
 
   const horizImpost = new THREE.Mesh(
     new THREE.BoxGeometry(width - frameT * 2, impostT, frameD),
@@ -2321,11 +2321,11 @@ export function buildApartmentShell(
   }
   mergeStaticMeshes(southClosetPipes);
   southExtGroup.add(southClosetPipes);
-  // 2) Living Room South-West vertical heating riser box (короб стояка справа у окна: 23 x 14 cm, floor-to-ceiling)
-  //    + small recessed corner pocket between the riser box & the under-window radiator niche
+  // 2) Living Room South-West vertical heating riser box (короб стояка справа у окна: 18 x 14 cm, floor-to-ceiling)
+  //    + 14 cm flat wall strip between the riser box & the window reveal
   const livRiserBoxW = APT.LIV_RISER_W;
   const livRiserBoxD = APT.LIV_RISER_D;
-  const livRiserBoxX1 = APT.X2 + livRiserBoxW; // 3.65 m (leaves 9 cm flat pier to window opening at 3.74 m)
+  const livRiserBoxX1 = APT.X2 + livRiserBoxW; // 3.60 m (leaves 14 cm flat pier to window opening at 3.74 m)
   southExtGroup.add(
     makeWhiteWall(APT.X2, livRiserBoxX1, 0, H, APT.Z2 - livRiserBoxD, APT.Z2, mats)
   );
