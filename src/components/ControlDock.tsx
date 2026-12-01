@@ -17,6 +17,7 @@ import {
   Moon,
   Pencil,
   Plus,
+  Printer,
   RefreshCw,
   RotateCcw,
   Ruler,
@@ -160,6 +161,7 @@ interface ControlDockProps {
   avatarHeightCm: AvatarHeightCm;
   onChangeAvatarHeightCm: (heightCm: AvatarHeightCm) => void;
   onPlaceAvatarBeforeView: () => void;
+  onOpenPrintPlan: () => void;
 }
 
 export function ControlDock({
@@ -229,6 +231,7 @@ export function ControlDock({
   avatarHeightCm,
   onChangeAvatarHeightCm,
   onPlaceAvatarBeforeView,
+  onOpenPrintPlan,
 }: ControlDockProps) {
   void catalogVersion;
   void currentRoom;
@@ -1220,31 +1223,46 @@ export function ControlDock({
                       <h2 className="mb-1.5 text-[10px] font-semibold tracking-wide text-[#b5b3ac] uppercase">
                         Добавить мебель в комнату
                       </h2>
-                      <div className="mb-2 flex flex-wrap gap-1">
-                        {EDITABLE_TYPE_ORDER.map((typeKey) => {
-                          const info = EDITABLE_TYPE_META[typeKey];
-                          const variants = getVariantsForType(typeKey);
-                          if (variants.length === 0) return null;
-                          const isSel = customFurnitureCat === typeKey;
-                          return (
-                            <button
-                              key={typeKey}
-                              type="button"
-                              onClick={() => setCustomFurnitureCat(typeKey)}
-                              className={`border px-1.5 py-1 text-[10px] font-medium transition-colors ${
-                                isSel
-                                  ? 'border-[#7a9181] bg-[#232d26] text-white'
-                                  : 'border-white/8 bg-[#1b1e1d] text-[#b9b7b0] hover:border-white/20 hover:text-white'
-                              }`}
-                            >
-                              {info.shortLabel}
-                            </button>
-                          );
-                        })}
-                      </div>
+                      {(() => {
+                        const availableCats = EDITABLE_TYPE_ORDER.filter(
+                          (typeKey) =>
+                            getVariantsForType(typeKey, {
+                              standaloneOnly: true,
+                              preferCustomOnly: true,
+                            }).length > 0
+                        );
+                        const activeCat = availableCats.includes(customFurnitureCat)
+                          ? customFurnitureCat
+                          : (availableCats[0] ?? customFurnitureCat);
+                        const activeVariants = getVariantsForType(activeCat, {
+                          standaloneOnly: true,
+                          preferCustomOnly: true,
+                        });
+                        return (
+                          <>
+                            <div className="mb-2 flex flex-wrap gap-1">
+                              {availableCats.map((typeKey) => {
+                                const info = EDITABLE_TYPE_META[typeKey];
+                                const isSel = activeCat === typeKey;
+                                return (
+                                  <button
+                                    key={typeKey}
+                                    type="button"
+                                    onClick={() => setCustomFurnitureCat(typeKey)}
+                                    className={`border px-1.5 py-1 text-[10px] font-medium transition-colors ${
+                                      isSel
+                                        ? 'border-[#7a9181] bg-[#232d26] text-white'
+                                        : 'border-white/8 bg-[#1b1e1d] text-[#b9b7b0] hover:border-white/20 hover:text-white'
+                                    }`}
+                                  >
+                                    {info.shortLabel}
+                                  </button>
+                                );
+                              })}
+                            </div>
 
-                      <div className="grid grid-cols-2 gap-1.5">
-                        {getVariantsForType(customFurnitureCat).map((variant) => {
+                            <div className="grid grid-cols-2 gap-1.5">
+                              {activeVariants.map((variant) => {
                           const thumb = getVariantThumbnail(variant, variant.id);
                           return (
                             <button
@@ -1279,7 +1297,10 @@ export function ControlDock({
                             </button>
                           );
                         })}
-                      </div>
+                            </div>
+                          </>
+                        );
+                      })()}
                     </section>
 
                     {/* Placed Furniture List */}
@@ -1620,7 +1641,9 @@ export function ControlDock({
                         <div className="divide-y divide-white/8 border-t border-white/10 bg-[#141715]">
                           {groupedAllEditable.map((grp) => {
                             const isOpen = openTypeGroup === grp.type;
-                            const variants = getVariantsForType(grp.type);
+                            const variants = getVariantsForType(grp.type, {
+                              preferCustomOnly: true,
+                            });
                             const replacedInGroup = grp.ids.filter((id) =>
                               Boolean(objectEdits[id]?.variant)
                             ).length;
@@ -2288,6 +2311,17 @@ export function ControlDock({
                 >
                   <User className="h-3.5 w-3.5" />
                   <span>Аватар</span>
+                </button>
+
+                {/* Export Printable Architectural Plan (with all wall/opening dimensions & room areas) */}
+                <button
+                  type="button"
+                  onClick={onOpenPrintPlan}
+                  title="Экспорт обмерного плана для печати (PDF / PNG / SVG): размеры всех стен, окон, проёмов и площади помещений"
+                  className="flex shrink-0 items-center gap-1.5 border border-white/14 bg-[#222524] px-2 py-1.5 text-[11px] font-medium whitespace-nowrap text-[#d6e4da] transition-colors hover:border-[#7a9181]/50 hover:bg-[#2a342d] hover:text-white sm:px-2.5 sm:text-xs"
+                >
+                  <Printer className="h-3.5 w-3.5" />
+                  <span>Печать плана</span>
                 </button>
 
                 {/* Share Current Environment (Demo) OR Edit 2D Plan (Custom Apartment) */}

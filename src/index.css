@@ -27,3 +27,50 @@
     display: none;
   }
 }
+
+.print-floorplan-portal {
+  display: none;
+}
+
+@media print {
+  @page {
+    size: A4 landscape;
+    margin: 5mm;
+  }
+
+  html,
+  body {
+    width: auto !important;
+    height: auto !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    color: #111312 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  body.printing-floorplan #root {
+    display: none !important;
+  }
+
+  body.printing-floorplan .print-floorplan-portal {
+    display: flex !important;
+    align-items: center;
+    justify-content: center;
+    width: 100% !important;
+    height: 100% !important;
+    background: #ffffff !important;
+    page-break-inside: avoid;
+  }
+
+  body.printing-floorplan .print-floorplan-img {
+    display: block;
+    width: 100%;
+    height: auto;
+    max-height: 100vh;
+    object-fit: contain;
+  }
+}
+

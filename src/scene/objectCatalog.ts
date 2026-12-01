@@ -284,6 +284,10 @@ export interface ObjectVariantSpec {
   glbStyle?: GlbStyleOverride;
   /** True for user-uploaded custom items synced from Firestore + AI/3D API */
   isCustom?: boolean;
+  /** True for built-in material finish swatches meant only to recolor existing apartment architecture (not standalone placement) */
+  finishOnly?: boolean;
+  /** True for redundant legacy color-swatch clones kept in VARIANT_BY_ID for saved-plan compatibility but hidden from pickers */
+  legacySwatch?: boolean;
   /** Real compressed uploaded mini-photo data URL */
   thumbnailUrl?: string;
   /** Primary uploaded photo data URL (used as live canvas texture for custom art) */
@@ -304,13 +308,25 @@ export const OBJECT_VARIANT_CATALOG: ObjectVariantSpec[] = [
     id: 'sofa_boucle_cream',
     type: 'sofa',
     label: 'Букле крем',
-    subtitle: 'Молочное букле · олива и терракота',
+    subtitle: 'Угловой диван · молочное букле',
     primaryHex: '#ded7cb',
     secondaryHex: '#6c7a67',
     metalHex: '#3c3834',
     roughness: 0.94,
     metalness: 0.02,
     textureKind: 'fabric',
+    shape: {
+      silhouette: 'l_sectional',
+      columns: 3,
+      rows: 1,
+      legStyle: 'plinth',
+      legHeightM: 0.04,
+      glassZone: 'none',
+      hasFluting: false,
+      hasTopContrast: true,
+      handleStyle: 'none',
+      hasBacklight: false,
+    },
   },
   {
     id: 'sofa_velvet_olive',
@@ -323,18 +339,43 @@ export const OBJECT_VARIANT_CATALOG: ObjectVariantSpec[] = [
     roughness: 0.86,
     metalness: 0.03,
     textureKind: 'fabric',
+    legacySwatch: true,
+    shape: {
+      silhouette: 'l_sectional',
+      columns: 3,
+      rows: 1,
+      legStyle: 'straight',
+      legHeightM: 0.12,
+      glassZone: 'none',
+      hasFluting: false,
+      hasTopContrast: true,
+      handleStyle: 'none',
+      hasBacklight: false,
+    },
   },
   {
     id: 'sofa_graphite_mod',
     type: 'sofa',
     label: 'Графит модуль',
-    subtitle: 'Рогожка антрацит · акцент терракота',
+    subtitle: 'Модульный диван · антрацит',
     primaryHex: '#464a4d',
     secondaryHex: '#b06d53',
     metalHex: '#252729',
     roughness: 0.9,
     metalness: 0.02,
     textureKind: 'fabric',
+    shape: {
+      silhouette: 'low_modular',
+      columns: 3,
+      rows: 1,
+      legStyle: 'plinth',
+      legHeightM: 0.03,
+      glassZone: 'none',
+      hasFluting: false,
+      hasTopContrast: true,
+      handleStyle: 'none',
+      hasBacklight: false,
+    },
   },
   {
     id: 'sofa_terracotta_linen',
@@ -347,6 +388,19 @@ export const OBJECT_VARIANT_CATALOG: ObjectVariantSpec[] = [
     roughness: 0.91,
     metalness: 0.02,
     textureKind: 'fabric',
+    legacySwatch: true,
+    shape: {
+      silhouette: 'straight_legs',
+      columns: 3,
+      rows: 1,
+      legStyle: 'tapered',
+      legHeightM: 0.14,
+      glassZone: 'none',
+      hasFluting: false,
+      hasTopContrast: true,
+      handleStyle: 'none',
+      hasBacklight: false,
+    },
   },
   {
     id: 'sofa_camel_leather',
@@ -359,6 +413,19 @@ export const OBJECT_VARIANT_CATALOG: ObjectVariantSpec[] = [
     roughness: 0.56,
     metalness: 0.06,
     textureKind: 'matte',
+    legacySwatch: true,
+    shape: {
+      silhouette: 'straight_legs',
+      columns: 3,
+      rows: 1,
+      legStyle: 'straight',
+      legHeightM: 0.14,
+      glassZone: 'none',
+      hasFluting: false,
+      hasTopContrast: true,
+      handleStyle: 'none',
+      hasBacklight: false,
+    },
   },
 
   // --- BED ---
@@ -366,13 +433,25 @@ export const OBJECT_VARIANT_CATALOG: ObjectVariantSpec[] = [
     id: 'bed_linen_oak',
     type: 'bed',
     label: 'Лён и дуб',
-    subtitle: 'Светлый лён · натуральный дуб',
+    subtitle: 'Мягкая кровать · светлый лён',
     primaryHex: '#d6cdc0',
     secondaryHex: '#e7e2d9',
     metalHex: '#a88763',
     roughness: 0.92,
     metalness: 0.02,
     textureKind: 'fabric',
+    shape: {
+      silhouette: 'upholstered_panel',
+      columns: 2,
+      rows: 1,
+      legStyle: 'straight',
+      legHeightM: 0.12,
+      glassZone: 'none',
+      hasFluting: false,
+      hasTopContrast: false,
+      handleStyle: 'none',
+      hasBacklight: false,
+    },
   },
   {
     id: 'bed_walnut_burgundy',
@@ -385,6 +464,19 @@ export const OBJECT_VARIANT_CATALOG: ObjectVariantSpec[] = [
     roughness: 0.88,
     metalness: 0.03,
     textureKind: 'fabric',
+    legacySwatch: true,
+    shape: {
+      silhouette: 'wood_frame_bed',
+      columns: 2,
+      rows: 1,
+      legStyle: 'straight',
+      legHeightM: 0.16,
+      glassZone: 'none',
+      hasFluting: false,
+      hasTopContrast: false,
+      handleStyle: 'none',
+      hasBacklight: false,
+    },
   },
   {
     id: 'bed_graphite_cream',
@@ -397,6 +489,18 @@ export const OBJECT_VARIANT_CATALOG: ObjectVariantSpec[] = [
     roughness: 0.89,
     metalness: 0.02,
     textureKind: 'fabric',
+    shape: {
+      silhouette: 'tall_winged_bed',
+      columns: 2,
+      rows: 1,
+      legStyle: 'straight',
+      legHeightM: 0.1,
+      glassZone: 'none',
+      hasFluting: true,
+      hasTopContrast: false,
+      handleStyle: 'none',
+      hasBacklight: false,
+    },
   },
   {
     id: 'bed_sage_velvet',
@@ -409,6 +513,19 @@ export const OBJECT_VARIANT_CATALOG: ObjectVariantSpec[] = [
     roughness: 0.86,
     metalness: 0.03,
     textureKind: 'fabric',
+    legacySwatch: true,
+    shape: {
+      silhouette: 'upholstered_panel',
+      columns: 2,
+      rows: 1,
+      legStyle: 'straight',
+      legHeightM: 0.12,
+      glassZone: 'none',
+      hasFluting: false,
+      hasTopContrast: false,
+      handleStyle: 'none',
+      hasBacklight: false,
+    },
   },
 
   // --- CHAIR / POUF ---
@@ -477,6 +594,7 @@ export const OBJECT_VARIANT_CATALOG: ObjectVariantSpec[] = [
     metalRoughness: 0.42,
     metalMetalness: 0.68,
     textureKind: 'fabric',
+    legacySwatch: true,
     shape: {
       silhouette: 'dining_upholstered',
       columns: 1,
@@ -503,6 +621,7 @@ export const OBJECT_VARIANT_CATALOG: ObjectVariantSpec[] = [
     metalRoughness: 0.34,
     metalMetalness: 0.84,
     textureKind: 'matte',
+    legacySwatch: true,
     shape: {
       silhouette: 'lounge_armchair',
       columns: 1,
@@ -730,6 +849,7 @@ export const OBJECT_VARIANT_CATALOG: ObjectVariantSpec[] = [
     metalness: 0.06,
     textureKind: 'matte',
     glassTintHex: '#2c3135',
+    legacySwatch: true,
     shape: {
       silhouette: 'vitrine_cabinet',
       columns: 2,
@@ -768,7 +888,7 @@ export const OBJECT_VARIANT_CATALOG: ObjectVariantSpec[] = [
     },
   },
 
-  // --- KITCHEN ---
+  // --- KITCHEN (built-in apartment finish swatches only) ---
   {
     id: 'kitchen_cashmere_oak',
     type: 'kitchen',
@@ -780,6 +900,7 @@ export const OBJECT_VARIANT_CATALOG: ObjectVariantSpec[] = [
     roughness: 0.62,
     metalness: 0.04,
     textureKind: 'matte',
+    finishOnly: true,
   },
   {
     id: 'kitchen_sage_walnut',
@@ -792,6 +913,7 @@ export const OBJECT_VARIANT_CATALOG: ObjectVariantSpec[] = [
     roughness: 0.6,
     metalness: 0.04,
     textureKind: 'matte',
+    finishOnly: true,
   },
   {
     id: 'kitchen_graphite_stone',
@@ -804,6 +926,7 @@ export const OBJECT_VARIANT_CATALOG: ObjectVariantSpec[] = [
     roughness: 0.56,
     metalness: 0.06,
     textureKind: 'stone',
+    finishOnly: true,
   },
   {
     id: 'kitchen_milk_minimal',
@@ -816,14 +939,15 @@ export const OBJECT_VARIANT_CATALOG: ObjectVariantSpec[] = [
     roughness: 0.58,
     metalness: 0.03,
     textureKind: 'matte',
+    finishOnly: true,
   },
 
   // --- LIGHTING ---
   {
     id: 'light_brass_opal',
     type: 'lighting',
-    label: 'Латунь и опал',
-    subtitle: 'Матовая латунь · тёплый плафон',
+    label: 'Торшер латунь',
+    subtitle: 'Арочный торшер · латунь и опал',
     primaryHex: '#ede6d8',
     secondaryHex: '#d9ccb6',
     metalHex: '#bd9c62',
@@ -832,12 +956,24 @@ export const OBJECT_VARIANT_CATALOG: ObjectVariantSpec[] = [
     metalRoughness: 0.3,
     metalMetalness: 0.88,
     textureKind: 'matte',
+    shape: {
+      silhouette: 'arc_floor_lamp',
+      columns: 1,
+      rows: 1,
+      legStyle: 'straight',
+      legHeightM: 0,
+      glassZone: 'none',
+      hasFluting: false,
+      hasTopContrast: false,
+      handleStyle: 'none',
+      hasBacklight: true,
+    },
   },
   {
     id: 'light_matte_black',
     type: 'lighting',
-    label: 'Чёрный минимал',
-    subtitle: 'Графитовый корпус · матовый опал',
+    label: 'Подвес графит',
+    subtitle: 'Подвесной светильник · матовый опал',
     primaryHex: '#252729',
     secondaryHex: '#ece6da',
     metalHex: '#222426',
@@ -846,6 +982,18 @@ export const OBJECT_VARIANT_CATALOG: ObjectVariantSpec[] = [
     metalRoughness: 0.42,
     metalMetalness: 0.65,
     textureKind: 'matte',
+    shape: {
+      silhouette: 'globe_pendant',
+      columns: 1,
+      rows: 1,
+      legStyle: 'floating',
+      legHeightM: 0,
+      glassZone: 'none',
+      hasFluting: false,
+      hasTopContrast: false,
+      handleStyle: 'none',
+      hasBacklight: true,
+    },
   },
   {
     id: 'light_satin_chrome',
@@ -860,12 +1008,25 @@ export const OBJECT_VARIANT_CATALOG: ObjectVariantSpec[] = [
     metalRoughness: 0.28,
     metalMetalness: 0.88,
     textureKind: 'matte',
+    legacySwatch: true,
+    shape: {
+      silhouette: 'tripod_shade',
+      columns: 1,
+      rows: 1,
+      legStyle: 'straight',
+      legHeightM: 0,
+      glassZone: 'none',
+      hasFluting: false,
+      hasTopContrast: false,
+      handleStyle: 'none',
+      hasBacklight: true,
+    },
   },
   {
     id: 'light_warm_bronze',
     type: 'lighting',
-    label: 'Бронза и лён',
-    subtitle: 'Античная бронза · льняной абажур',
+    label: 'Бра бронза',
+    subtitle: 'Настенное бра · бронза и опал',
     primaryHex: '#dfd3c0',
     secondaryHex: '#8a6c4e',
     metalHex: '#826345',
@@ -874,9 +1035,21 @@ export const OBJECT_VARIANT_CATALOG: ObjectVariantSpec[] = [
     metalRoughness: 0.38,
     metalMetalness: 0.8,
     textureKind: 'fabric',
+    shape: {
+      silhouette: 'wall_sconce',
+      columns: 1,
+      rows: 1,
+      legStyle: 'floating',
+      legHeightM: 0,
+      glassZone: 'none',
+      hasFluting: false,
+      hasTopContrast: false,
+      handleStyle: 'none',
+      hasBacklight: true,
+    },
   },
 
-  // --- ART & MIRRORS ---
+  // --- ART ---
   {
     id: 'art_sand_arch',
     type: 'art',
@@ -890,6 +1063,18 @@ export const OBJECT_VARIANT_CATALOG: ObjectVariantSpec[] = [
     metalRoughness: 0.55,
     metalMetalness: 0.12,
     textureKind: 'art_arch',
+    shape: {
+      silhouette: 'framed_art',
+      columns: 1,
+      rows: 1,
+      legStyle: 'floating',
+      legHeightM: 0,
+      glassZone: 'none',
+      hasFluting: false,
+      hasTopContrast: false,
+      handleStyle: 'none',
+      hasBacklight: false,
+    },
   },
   {
     id: 'art_sage_botanic',
@@ -904,6 +1089,18 @@ export const OBJECT_VARIANT_CATALOG: ObjectVariantSpec[] = [
     metalRoughness: 0.34,
     metalMetalness: 0.82,
     textureKind: 'art_botanic',
+    shape: {
+      silhouette: 'framed_art',
+      columns: 1,
+      rows: 1,
+      legStyle: 'floating',
+      legHeightM: 0,
+      glassZone: 'none',
+      hasFluting: false,
+      hasTopContrast: false,
+      handleStyle: 'none',
+      hasBacklight: false,
+    },
   },
   {
     id: 'art_mono_graphite',
@@ -918,6 +1115,19 @@ export const OBJECT_VARIANT_CATALOG: ObjectVariantSpec[] = [
     metalRoughness: 0.42,
     metalMetalness: 0.6,
     textureKind: 'art_mono',
+    legacySwatch: true,
+    shape: {
+      silhouette: 'framed_art',
+      columns: 1,
+      rows: 1,
+      legStyle: 'floating',
+      legHeightM: 0,
+      glassZone: 'none',
+      hasFluting: false,
+      hasTopContrast: false,
+      handleStyle: 'none',
+      hasBacklight: false,
+    },
   },
   {
     id: 'art_terracotta_sun',
@@ -932,6 +1142,19 @@ export const OBJECT_VARIANT_CATALOG: ObjectVariantSpec[] = [
     metalRoughness: 0.52,
     metalMetalness: 0.08,
     textureKind: 'art_terracotta',
+    legacySwatch: true,
+    shape: {
+      silhouette: 'framed_art',
+      columns: 1,
+      rows: 1,
+      legStyle: 'floating',
+      legHeightM: 0,
+      glassZone: 'none',
+      hasFluting: false,
+      hasTopContrast: false,
+      handleStyle: 'none',
+      hasBacklight: false,
+    },
   },
 
   // --- MIRRORS ---
@@ -974,6 +1197,7 @@ export const OBJECT_VARIANT_CATALOG: ObjectVariantSpec[] = [
     metalRoughness: 0.38,
     metalMetalness: 0.72,
     textureKind: 'matte',
+    legacySwatch: true,
     shape: {
       silhouette: 'arch_mirror',
       columns: 1,
@@ -1026,6 +1250,18 @@ export const OBJECT_VARIANT_CATALOG: ObjectVariantSpec[] = [
     metalRoughness: 0.34,
     metalMetalness: 0.82,
     textureKind: 'matte',
+    shape: {
+      silhouette: 'framed_art',
+      columns: 1,
+      rows: 1,
+      legStyle: 'floating',
+      legHeightM: 0,
+      glassZone: 'full',
+      hasFluting: false,
+      hasTopContrast: false,
+      handleStyle: 'none',
+      hasBacklight: true,
+    },
   },
 
   // --- RUGS ---
@@ -1064,6 +1300,7 @@ export const OBJECT_VARIANT_CATALOG: ObjectVariantSpec[] = [
     roughness: 0.94,
     metalness: 0.01,
     textureKind: 'fabric',
+    legacySwatch: true,
   },
   {
     id: 'rug_smoke_graphite',
@@ -1076,9 +1313,10 @@ export const OBJECT_VARIANT_CATALOG: ObjectVariantSpec[] = [
     roughness: 0.93,
     metalness: 0.02,
     textureKind: 'fabric',
+    legacySwatch: true,
   },
 
-  // --- CURTAINS (TEXTILE) ---
+  // --- CURTAINS (TEXTILE — built-in finish swatches) ---
   {
     id: 'textile_milk_linen',
     type: 'textile',
@@ -1090,6 +1328,7 @@ export const OBJECT_VARIANT_CATALOG: ObjectVariantSpec[] = [
     roughness: 0.94,
     metalness: 0.01,
     textureKind: 'fabric',
+    finishOnly: true,
   },
   {
     id: 'textile_warm_sand',
@@ -1102,6 +1341,7 @@ export const OBJECT_VARIANT_CATALOG: ObjectVariantSpec[] = [
     roughness: 0.94,
     metalness: 0.01,
     textureKind: 'fabric',
+    finishOnly: true,
   },
   {
     id: 'textile_sage_mist',
@@ -1114,6 +1354,7 @@ export const OBJECT_VARIANT_CATALOG: ObjectVariantSpec[] = [
     roughness: 0.93,
     metalness: 0.01,
     textureKind: 'fabric',
+    finishOnly: true,
   },
   {
     id: 'textile_smoke_grey',
@@ -1126,9 +1367,10 @@ export const OBJECT_VARIANT_CATALOG: ObjectVariantSpec[] = [
     roughness: 0.92,
     metalness: 0.02,
     textureKind: 'fabric',
+    finishOnly: true,
   },
 
-  // --- ARCHITECTURAL PARTITIONS ---
+  // --- ARCHITECTURAL PARTITIONS (built-in finish swatches) ---
   {
     id: 'partition_walnut_copper',
     type: 'partition',
@@ -1143,6 +1385,7 @@ export const OBJECT_VARIANT_CATALOG: ObjectVariantSpec[] = [
     metalMetalness: 0.84,
     textureKind: 'wood',
     glassTintHex: '#d6e2e6',
+    finishOnly: true,
   },
   {
     id: 'partition_black_loft',
@@ -1158,6 +1401,7 @@ export const OBJECT_VARIANT_CATALOG: ObjectVariantSpec[] = [
     metalMetalness: 0.74,
     textureKind: 'matte',
     glassTintHex: '#535c62',
+    finishOnly: true,
   },
   {
     id: 'partition_oak_champagne',
@@ -1173,6 +1417,7 @@ export const OBJECT_VARIANT_CATALOG: ObjectVariantSpec[] = [
     metalMetalness: 0.82,
     textureKind: 'wood',
     glassTintHex: '#e4ecea',
+    finishOnly: true,
   },
   {
     id: 'partition_sage_brass',
@@ -1188,9 +1433,10 @@ export const OBJECT_VARIANT_CATALOG: ObjectVariantSpec[] = [
     metalMetalness: 0.85,
     textureKind: 'matte',
     glassTintHex: '#cad8ce',
+    finishOnly: true,
   },
 
-  // --- TV ZONE ---
+  // --- TV ZONE (built-in finish swatches) ---
   {
     id: 'media_walnut_copper',
     type: 'media_decor',
@@ -1205,6 +1451,7 @@ export const OBJECT_VARIANT_CATALOG: ObjectVariantSpec[] = [
     metalMetalness: 0.84,
     textureKind: 'wood',
     glassTintHex: '#d6e0e3',
+    finishOnly: true,
   },
   {
     id: 'media_dark_slate',
@@ -1220,6 +1467,7 @@ export const OBJECT_VARIANT_CATALOG: ObjectVariantSpec[] = [
     metalMetalness: 0.72,
     textureKind: 'stone',
     glassTintHex: '#5b6368',
+    finishOnly: true,
   },
   {
     id: 'media_light_travertine',
@@ -1235,6 +1483,7 @@ export const OBJECT_VARIANT_CATALOG: ObjectVariantSpec[] = [
     metalMetalness: 0.8,
     textureKind: 'stone',
     glassTintHex: '#e6ece8',
+    finishOnly: true,
   },
   {
     id: 'media_sage_brass',
@@ -1250,14 +1499,15 @@ export const OBJECT_VARIANT_CATALOG: ObjectVariantSpec[] = [
     metalMetalness: 0.85,
     textureKind: 'matte',
     glassTintHex: '#cad7cd',
+    finishOnly: true,
   },
 
   // --- TABLETOP DECOR ---
   {
     id: 'decor_travertine_brass',
     type: 'decor',
-    label: 'Травертин и латунь',
-    subtitle: 'Светлая керамика · бежевые альбомы',
+    label: 'Ваза травертин',
+    subtitle: 'Светлая керамика · латунь',
     primaryHex: '#e5dfd5',
     secondaryHex: '#c5b8a5',
     metalHex: '#b79760',
@@ -1268,8 +1518,8 @@ export const OBJECT_VARIANT_CATALOG: ObjectVariantSpec[] = [
   {
     id: 'decor_terracotta_oak',
     type: 'decor',
-    label: 'Терракота и глина',
-    subtitle: 'Матовая глина · тёплые книги',
+    label: 'Ваза терракота',
+    subtitle: 'Матовая глина · тёплый акцент',
     primaryHex: '#b36e54',
     secondaryHex: '#dcd3c5',
     metalHex: '#7e593f',
@@ -1288,6 +1538,7 @@ export const OBJECT_VARIANT_CATALOG: ObjectVariantSpec[] = [
     roughness: 0.42,
     metalness: 0.08,
     textureKind: 'stone',
+    legacySwatch: true,
   },
   {
     id: 'decor_sage_ceramic',
@@ -1300,9 +1551,10 @@ export const OBJECT_VARIANT_CATALOG: ObjectVariantSpec[] = [
     roughness: 0.44,
     metalness: 0.04,
     textureKind: 'matte',
+    legacySwatch: true,
   },
 
-  // --- BATHROOM FIXTURES ---
+  // --- BATHROOM FIXTURES (built-in finish swatches) ---
   {
     id: 'bath_chrome_classic',
     type: 'bath_fixtures',
@@ -1318,6 +1570,7 @@ export const OBJECT_VARIANT_CATALOG: ObjectVariantSpec[] = [
     metalMetalness: 0.96,
     textureKind: 'wood',
     glassTintHex: '#dce8ec',
+    finishOnly: true,
   },
   {
     id: 'bath_matte_black',
@@ -1334,6 +1587,7 @@ export const OBJECT_VARIANT_CATALOG: ObjectVariantSpec[] = [
     metalMetalness: 0.28,
     textureKind: 'matte',
     glassTintHex: '#5e6870',
+    finishOnly: true,
   },
   {
     id: 'bath_brushed_brass',
@@ -1350,6 +1604,7 @@ export const OBJECT_VARIANT_CATALOG: ObjectVariantSpec[] = [
     metalMetalness: 0.92,
     textureKind: 'wood',
     glassTintHex: '#e6decb',
+    finishOnly: true,
   },
   {
     id: 'bath_satin_sage',
@@ -1366,6 +1621,7 @@ export const OBJECT_VARIANT_CATALOG: ObjectVariantSpec[] = [
     metalMetalness: 0.72,
     textureKind: 'matte',
     glassTintHex: '#bfd3c6',
+    finishOnly: true,
   },
 ];
 
@@ -1622,7 +1878,7 @@ export function inferShapeSpecForVariant(spec: ObjectVariantSpec): VariantShapeS
     };
   }
 
-  if (spec.type === 'sofa' && spec.isCustom) {
+  if (spec.type === 'sofa') {
     const isCorner = /углов|оттоман|l-образ|sectional|corner/i.test(text);
     const isModular = /модул|низк|modular/i.test(text);
     return {
@@ -1633,13 +1889,13 @@ export function inferShapeSpecForVariant(spec: ObjectVariantSpec): VariantShapeS
       legHeightM: isModular ? 0.04 : 0.14,
       glassZone: 'none',
       hasFluting: false,
-      hasTopContrast: false,
+      hasTopContrast: true,
       handleStyle: 'none',
       hasBacklight: false,
     };
   }
 
-  if (spec.type === 'bed' && spec.isCustom) {
+  if (spec.type === 'bed') {
     const isWood = spec.textureKind === 'wood' || /дерев|дуб|орех|массив|wood/i.test(text);
     return {
       silhouette: isWood ? 'wood_frame_bed' : 'upholstered_panel',
@@ -1655,7 +1911,7 @@ export function inferShapeSpecForVariant(spec: ObjectVariantSpec): VariantShapeS
     };
   }
 
-  if (spec.type === 'lighting' && spec.isCustom) {
+  if (spec.type === 'lighting') {
     if (/подвес|люстр|pendant|chandelier/i.test(text)) {
       return {
         silhouette: /линейн|бар|рельс|linear/i.test(text) ? 'linear_pendant' : 'globe_pendant',
@@ -1698,9 +1954,14 @@ export function inferShapeSpecForVariant(spec: ObjectVariantSpec): VariantShapeS
     };
   }
 
-  if (spec.type === 'mirror' && spec.isCustom) {
+  if (spec.type === 'mirror') {
+    const isRect = /прямоуг|высок|rect/i.test(text);
     return {
-      silhouette: /круг|round/i.test(text) ? 'round_mirror' : 'arch_mirror',
+      silhouette: /круг|round/i.test(text)
+        ? 'round_mirror'
+        : isRect
+          ? 'framed_art'
+          : 'arch_mirror',
       columns: 1,
       rows: 1,
       legStyle: 'floating',
@@ -1709,11 +1970,11 @@ export function inferShapeSpecForVariant(spec: ObjectVariantSpec): VariantShapeS
       hasFluting: false,
       hasTopContrast: false,
       handleStyle: 'none',
-      hasBacklight: /подсвет|led/i.test(text) || true,
+      hasBacklight: true,
     };
   }
 
-  if (spec.type === 'art' && spec.isCustom) {
+  if (spec.type === 'art') {
     if (/зеркал|mirror/i.test(text)) {
       return {
         silhouette: /круг|round/i.test(text) ? 'round_mirror' : 'arch_mirror',
@@ -1804,8 +2065,40 @@ export function getEditableTypeInfo(type: EditableObjectType): EditableTypeInfo 
   return EDITABLE_TYPE_META[type];
 }
 
-export function getVariantsForType(type: EditableObjectType): ObjectVariantSpec[] {
-  return VARIANTS_BY_TYPE.get(type) ?? [];
+const SWATCH_BUILTINS_HIDDEN_WHEN_CUSTOM_EXISTS = new Set<EditableObjectType>([
+  'sofa',
+  'bed',
+  'lighting',
+  'art',
+  'rug',
+  'decor',
+]);
+
+export interface GetVariantsOptions {
+  /** Exclude built-in architectural finish-only swatches (kitchen, partition, TV wall, bath hardware, curtains) */
+  standaloneOnly?: boolean;
+  /** When the user already has their own custom 3D items in swatch-heavy categories (e.g. sofas/beds), hide generic built-in demos */
+  preferCustomOnly?: boolean;
+}
+
+export function getVariantsForType(
+  type: EditableObjectType,
+  opts?: GetVariantsOptions
+): ObjectVariantSpec[] {
+  const all = VARIANTS_BY_TYPE.get(type) ?? [];
+  const filtered = all.filter((spec) => {
+    if (spec.isCustom) return true;
+    if (spec.legacySwatch) return false;
+    if (opts?.standaloneOnly && spec.finishOnly) return false;
+    return true;
+  });
+
+  if (opts?.preferCustomOnly && SWATCH_BUILTINS_HIDDEN_WHEN_CUSTOM_EXISTS.has(type)) {
+    const customOnly = filtered.filter((spec) => spec.isCustom);
+    if (customOnly.length > 0) return customOnly;
+  }
+
+  return filtered;
 }
 
 export function getVariantById(variantId: string | undefined): ObjectVariantSpec | null {

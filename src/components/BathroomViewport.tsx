@@ -3527,8 +3527,14 @@ export function BathroomViewport({
   const hasRotated = !isSelectedScaleAvatar && Math.abs(activeRotY) >= 0.05;
   const hasAnyObjectEdit =
     !isSelectedScaleAvatar && (hasMovedOffset || hasRotated || Boolean(activeVariantId));
+  const isSelectedPlaced = selectedObj ? isPlacedObjectId(selectedObj.id) : false;
   const replacementOptions =
-    selectedObj && !isSelectedScaleAvatar ? getVariantsForType(selectedObj.type) : [];
+    selectedObj && !isSelectedScaleAvatar
+      ? getVariantsForType(selectedObj.type, {
+          standaloneOnly: isSelectedPlaced,
+          preferCustomOnly: true,
+        })
+      : [];
 
   useEffect(() => {
     setIsEditingRot(false);

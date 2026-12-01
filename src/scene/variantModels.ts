@@ -2526,7 +2526,7 @@ function buildApplianceOrFixtureFallback(
   }
 
   // 6. Bathroom vanity / sink cabinet
-  if (spec.type === 'bath_fixtures' && /тумб|раковин|умывальн|vanity|sink|basin/i.test(text)) {
+  if (spec.type === 'bath_fixtures') {
     const legH = Math.min(0.14, h * 0.16);
     const topT = 0.045;
     const bodyH = Math.max(0.24, h - legH - topT);

@@ -7,6 +7,7 @@ import {
 } from './components/BathroomViewport';
 import { CatalogManagerModal } from './components/CatalogManagerModal';
 import { ControlDock, SharedBannerState, SharePanelState } from './components/ControlDock';
+import { PrintablePlanModal } from './components/PrintablePlanModal';
 import {
   buildApartmentCameraPresets,
   buildApartmentVrViewpoints,
@@ -236,6 +237,7 @@ export default function App() {
   const [customItemsError, setCustomItemsError] = useState('');
   const [catalogVersion, setCatalogVersion] = useState(0);
   const [catalogModalOpen, setCatalogModalOpen] = useState(false);
+  const [printPlanOpen, setPrintPlanOpen] = useState(false);
   const [catalogInitialType, setCatalogInitialType] = useState<EditableObjectType | null>(null);
   const [catalogTargetObj, setCatalogTargetObj] = useState<{
     id: string;
@@ -1143,7 +1145,7 @@ export default function App() {
   // Keyboard shortcuts: 1-9 for camera views, F for Walk Mode, V for VR 360°, Esc to exit, H to toggle HUD
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (catalogModalOpen || studioModal.open) return;
+      if (catalogModalOpen || studioModal.open || printPlanOpen) return;
       if (
         e.target instanceof HTMLInputElement ||
         e.target instanceof HTMLTextAreaElement ||
@@ -1181,6 +1183,7 @@ export default function App() {
     activeCameraPresets,
     catalogModalOpen,
     studioModal.open,
+    printPlanOpen,
     handleCloseSharePanel,
     handleSelectPreset,
     handleToggleVrPanoMode,
@@ -1312,6 +1315,7 @@ export default function App() {
         avatarHeightCm={avatarHeightCm}
         onChangeAvatarHeightCm={setAvatarHeightCm}
         onPlaceAvatarBeforeView={handlePlaceAvatarBeforeView}
+        onOpenPrintPlan={() => setPrintPlanOpen(true)}
       />
 
       <CatalogManagerModal
@@ -1338,6 +1342,13 @@ export default function App() {
         onSave={handleSaveApartment}
         onDelete={handleDeleteApartment}
         onClose={() => setStudioModal((prev) => ({ ...prev, open: false }))}
+      />
+
+      <PrintablePlanModal
+        open={printPlanOpen}
+        activeApartment={activeApartment}
+        demoMeasurements={demoMeasurements}
+        onClose={() => setPrintPlanOpen(false)}
       />
     </main>
   );
