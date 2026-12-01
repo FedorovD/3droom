@@ -2613,49 +2613,6 @@ export function buildApartmentShell(
     )
   );
 
-  // 2b) Bedroom recessed electrical socket back-boxes (Подрозетники) on North face of walk-in closet partition:
-  //     Upper double box: center 36 cm from window wall (X0 + 0.36), height 60 cm (71 mm standard horizontal pitch)
-  //     Lower single box: center 39 cm from window wall (X0 + 0.39), height 25 cm
-  const bedSocketsGroup = new THREE.Group();
-  bedSocketsGroup.name = 'BedroomClosetWallSockets';
-  const bedSocketWallZ = APT.BED_CLOSET_Z - APT.THIN_T * 0.5;
-  const bedRimGeo = new THREE.CylinderGeometry(0.034, 0.034, 0.006, 18);
-  bedRimGeo.rotateX(Math.PI / 2);
-  const bedCavityGeo = new THREE.CylinderGeometry(0.028, 0.028, 0.007, 16);
-  bedCavityGeo.rotateX(Math.PI / 2);
-  const bedEarGeo = new THREE.BoxGeometry(0.007, 0.007, 0.0065);
-  const bedSocketPitch = 0.071; // Standard 71 mm European flush-box gang spacing
-
-  const bedSocketSpecs: Array<[number, number]> = [
-    // Upper double (midpoint X0 + 0.36, Y = 0.60 m)
-    [APT.X0 + 0.36 - bedSocketPitch * 0.5, 0.6],
-    [APT.X0 + 0.36 + bedSocketPitch * 0.5, 0.6],
-    // Lower single (center X0 + 0.39, Y = 0.25 m)
-    [APT.X0 + 0.39, 0.25],
-  ];
-
-  for (const [sx, sy] of bedSocketSpecs) {
-    const rim = new THREE.Mesh(bedRimGeo, mats.darkMetal);
-    rim.position.set(sx, sy, bedSocketWallZ - 0.003);
-    const cavity = new THREE.Mesh(bedCavityGeo, ventCavityMat);
-    cavity.position.set(sx, sy, bedSocketWallZ - 0.0036);
-    bedSocketsGroup.add(rim, cavity);
-
-    // Subtle mounting screw-ear notches at cardinal points of each recessed box
-    for (const [ex, ey] of [
-      [-0.031, 0],
-      [0.031, 0],
-      [0, -0.031],
-      [0, 0.031],
-    ]) {
-      const ear = new THREE.Mesh(bedEarGeo, mats.darkMetal);
-      ear.position.set(sx + ex, sy + ey, bedSocketWallZ - 0.0032);
-      bedSocketsGroup.add(ear);
-    }
-  }
-  mergeStaticMeshes(bedSocketsGroup);
-  interiorWalls.add(bedSocketsGroup);
-
   // 3) Living Room / Kitchen dividing wall (X = X3..X4):
   //    Encloses 700 mm Washing Machine Niche (Z_HALL_CLOSET_N..Z_HALL_S) + 600 mm Kitchen Fridge Alcove (Z_HALL_S+120..Z_KIT_N)
   //    + seamless rounded archway (Z_KIT_PORTAL_N..Z_KIT_PORTAL_S) + 320 mm South stub

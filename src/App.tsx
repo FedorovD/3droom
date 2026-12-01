@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ApartmentStudioModal } from './components/ApartmentStudioModal';
 import {
   BathroomViewport,
+  ElectricalDragSession,
   SpawnPose,
   VrViewportActions,
 } from './components/BathroomViewport';
@@ -49,6 +50,14 @@ import {
 } from './scene/objectCatalog';
 import { GyroStatus } from './scene/vrPanorama';
 import { AvatarHeightCm } from './scene/vrAvatar';
+import {
+  DEFAULT_ELECTRICAL_COLOR,
+  ElectricalKind,
+  ElectricalOrientation,
+  normalizeElectricalColor,
+  PlacedElectricalItem,
+  resolveElectricalOrientation,
+} from './scene/electricalSystem';
 import {
   DEFAULT_WALL_PAINT_COLOR,
   DEFAULT_WALL_PAINT_TEXTURE,
@@ -208,6 +217,9 @@ export default function App() {
           ...(bootDs.wallPaints && Object.keys(bootDs.wallPaints).length > 0
             ? { wallPaints: { ...bootDs.wallPaints } }
             : {}),
+          ...(bootDs.electricalItems && bootDs.electricalItems.length > 0
+            ? { electricalItems: bootDs.electricalItems.map((it) => ({ ...it })) }
+            : {}),
         }
       : bootData.demoState.designConfig
   );
@@ -216,6 +228,14 @@ export default function App() {
     DEFAULT_WALL_PAINT_TEXTURE
   );
   const [paintToolColor, setPaintToolColor] = useState<string>(DEFAULT_WALL_PAINT_COLOR);
+  const [electricalDefaultColor, setElectricalDefaultColor] = useState<string>(
+    DEFAULT_ELECTRICAL_COLOR
+  );
+  const [electricalOrientation, setElectricalOrientation] =
+    useState<ElectricalOrientation>('horizontal');
+  const [electricalDragSession, setElectricalDragSession] =
+    useState<ElectricalDragSession | null>(null);
+  const [electricalPlaceKind, setElectricalPlaceKind] = useState<ElectricalKind | null>(null);
   const [dimensionMode, setDimensionMode] = useState<DimensionMode>(
     bootData.demoState.dimensionMode
   );
@@ -375,6 +395,9 @@ export default function App() {
       ceilingStyle: ds.ceilingStyle,
       ...(ds.wallPaints && Object.keys(ds.wallPaints).length > 0
         ? { wallPaints: { ...ds.wallPaints } }
+        : {}),
+      ...(ds.electricalItems && ds.electricalItems.length > 0
+        ? { electricalItems: ds.electricalItems.map((it) => ({ ...it })) }
         : {}),
     });
     setObjectEdits(onlyPlacedEdits);
@@ -731,6 +754,9 @@ export default function App() {
       ...(designConfig.wallPaints && Object.keys(designConfig.wallPaints).length > 0
         ? { wallPaints: designConfig.wallPaints }
         : {}),
+      ...(designConfig.electricalItems && designConfig.electricalItems.length > 0
+        ? { electricalItems: designConfig.electricalItems }
+        : {}),
     };
 
     const prevSig = JSON.stringify(activeApartment.designState ?? DEFAULT_APARTMENT_DESIGN_STATE);
@@ -761,6 +787,7 @@ export default function App() {
     designConfig.bedroomWallFinish,
     designConfig.ceilingStyle,
     designConfig.wallPaints,
+    designConfig.electricalItems,
     lightingMode,
     objectEdits,
   ]);
@@ -883,9 +910,89 @@ export default function App() {
       const next = !prev;
       if (next) {
         setVrPanoMode(false);
+        setElectricalPlaceKind(null);
+        setElectricalDragSession(null);
       }
       return next;
     });
+  }, []);
+
+  const handleAddElectricalItem = useCallback((item: PlacedElectricalItem) => {
+    setDesignConfig((prev) => ({
+      ...prev,
+      electricalItems: [
+        ...(prev.electricalItems ?? []),
+        { ...item, color: normalizeElectricalColor(item.color) },
+      ],
+    }));
+  }, []);
+
+  const handleUpdateElectricalItem = useCallback(
+    (id: string, patch: Partial<Omit<PlacedElectricalItem, 'id'>>) => {
+      setDesignConfig((prev) => {
+        const list = prev.electricalItems ?? [];
+        if (!list.some((it) => it.id === id)) return prev;
+        return {
+          ...prev,
+          electricalItems: list.map((it) =>
+            it.id === id
+              ? {
+                  ...it,
+                  ...patch,
+                  ...(patch.color ? { color: normalizeElectricalColor(patch.color) } : {}),
+                }
+              : it
+          ),
+        };
+      });
+    },
+    []
+  );
+
+  const handleDeleteElectricalItem = useCallback((id: string) => {
+    setDesignConfig((prev) => {
+      const list = prev.electricalItems ?? [];
+      const nextList = list.filter((it) => it.id !== id);
+      const nextConfig: DesignConfig = { ...prev };
+      if (nextList.length > 0) {
+        nextConfig.electricalItems = nextList;
+      } else {
+        delete nextConfig.electricalItems;
+      }
+      return nextConfig;
+    });
+  }, []);
+
+  const handleClearAllElectricalItems = useCallback(() => {
+    setDesignConfig((prev) => {
+      if (!prev.electricalItems || prev.electricalItems.length === 0) return prev;
+      const next = { ...prev };
+      delete next.electricalItems;
+      return next;
+    });
+  }, []);
+
+  const handleStartElectricalDrag = useCallback(
+    (kind: ElectricalKind, startX: number, startY: number) => {
+      setPaintToolActive(false);
+      setVrPanoMode(false);
+      setElectricalPlaceKind(null);
+      setElectricalDragSession({
+        kind,
+        color: electricalDefaultColor,
+        orientation: resolveElectricalOrientation(kind, electricalOrientation),
+        startX,
+        startY,
+      });
+    },
+    [electricalDefaultColor, electricalOrientation]
+  );
+
+  const handleEndElectricalDrag = useCallback((fallbackClickKind: ElectricalKind | null) => {
+    setElectricalDragSession(null);
+    if (fallbackClickKind) {
+      setElectricalPlaceKind((prev) => (prev === fallbackClickKind ? null : fallbackClickKind));
+    }
   }, []);
 
   const handleApplyConcept = useCallback((preset: CuratedDesignPreset) => {
@@ -1223,6 +1330,11 @@ export default function App() {
           handleCloseSharePanel();
           return;
         }
+        if (electricalDragSession || electricalPlaceKind) {
+          setElectricalDragSession(null);
+          setElectricalPlaceKind(null);
+          return;
+        }
         if (paintToolActive) {
           setPaintToolActive(false);
           return;
@@ -1253,6 +1365,8 @@ export default function App() {
     studioModal.open,
     printPlanOpen,
     paintToolActive,
+    electricalDragSession,
+    electricalPlaceKind,
     handleCloseSharePanel,
     handleSelectPreset,
     handleToggleVrPanoMode,
@@ -1320,6 +1434,16 @@ export default function App() {
         paintToolColor={paintToolColor}
         onSetWallPaint={handleSetWallPaint}
         onExitPaintTool={() => setPaintToolActive(false)}
+        electricalDragSession={electricalDragSession}
+        electricalPlaceKind={electricalPlaceKind}
+        electricalDefaultColor={electricalDefaultColor}
+        electricalOrientation={electricalOrientation}
+        onChangeElectricalOrientation={setElectricalOrientation}
+        onEndElectricalDrag={handleEndElectricalDrag}
+        onCancelElectricalPlace={() => setElectricalPlaceKind(null)}
+        onAddElectricalItem={handleAddElectricalItem}
+        onUpdateElectricalItem={handleUpdateElectricalItem}
+        onDeleteElectricalItem={handleDeleteElectricalItem}
       />
 
       <ControlDock
@@ -1397,6 +1521,13 @@ export default function App() {
         paintToolColor={paintToolColor}
         onChangePaintToolColor={setPaintToolColor}
         onClearAllWallPaints={handleClearAllWallPaints}
+        electricalDefaultColor={electricalDefaultColor}
+        onChangeElectricalDefaultColor={setElectricalDefaultColor}
+        electricalOrientation={electricalOrientation}
+        onChangeElectricalOrientation={setElectricalOrientation}
+        electricalPlaceKind={electricalPlaceKind}
+        onStartElectricalDrag={handleStartElectricalDrag}
+        onClearAllElectricalItems={handleClearAllElectricalItems}
       />
 
       <CatalogManagerModal

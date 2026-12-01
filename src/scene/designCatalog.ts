@@ -1,4 +1,5 @@
 import { FloorFinishId } from './dimensions';
+import { PlacedElectricalItem } from './electricalSystem';
 import { WallPaintsMap } from './wallPaintSystem';
 
 export type WallFinishId =
@@ -30,6 +31,7 @@ export interface DesignConfig {
   entryFurniture: boolean;
   curtains: boolean;
   wallPaints?: WallPaintsMap;
+  electricalItems?: PlacedElectricalItem[];
 }
 
 export const DEFAULT_DESIGN_CONFIG: DesignConfig = {

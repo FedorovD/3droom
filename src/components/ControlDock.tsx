@@ -17,6 +17,7 @@ import {
   Moon,
   PaintRoller,
   Pencil,
+  Plug,
   Plus,
   Printer,
   RefreshCw,
@@ -81,6 +82,13 @@ import {
 } from '../scene/objectCatalog';
 import { GyroStatus } from '../scene/vrPanorama';
 import { AVATAR_HEIGHT_PRESETS, AvatarHeightCm } from '../scene/vrAvatar';
+import {
+  ELECTRICAL_CATALOG,
+  ELECTRICAL_COLORS,
+  ElectricalKind,
+  ElectricalOrientation,
+  supportsVerticalOrientation,
+} from '../scene/electricalSystem';
 import {
   WALL_PAINT_PALETTE,
   WALL_PAINT_TEXTURES,
@@ -175,6 +183,13 @@ interface ControlDockProps {
   paintToolColor: string;
   onChangePaintToolColor: (color: string) => void;
   onClearAllWallPaints: () => void;
+  electricalDefaultColor: string;
+  onChangeElectricalDefaultColor: (color: string) => void;
+  electricalOrientation: ElectricalOrientation;
+  onChangeElectricalOrientation: (orientation: ElectricalOrientation) => void;
+  electricalPlaceKind: ElectricalKind | null;
+  onStartElectricalDrag: (kind: ElectricalKind, startX: number, startY: number) => void;
+  onClearAllElectricalItems: () => void;
 }
 
 export function ControlDock({
@@ -252,6 +267,13 @@ export function ControlDock({
   paintToolColor,
   onChangePaintToolColor,
   onClearAllWallPaints,
+  electricalDefaultColor,
+  onChangeElectricalDefaultColor,
+  electricalOrientation,
+  onChangeElectricalOrientation,
+  electricalPlaceKind,
+  onStartElectricalDrag,
+  onClearAllElectricalItems,
 }: ControlDockProps) {
   void catalogVersion;
   void currentRoom;
@@ -263,7 +285,21 @@ export function ControlDock({
   const [projectMenuOpen, setProjectMenuOpen] = useState(false);
   const [quickMeasuresOpen, setQuickMeasuresOpen] = useState(false);
   const [customFurnitureCat, setCustomFurnitureCat] = useState<EditableObjectType>('sofa');
+  const [conceptsOpen, setConceptsOpen] = useState(false);
+  const [electricalOpen, setElectricalOpen] = useState(false);
+  const [openSurfaceSection, setOpenSurfaceSection] = useState<'walls' | 'floor' | 'ceiling' | null>(
+    null
+  );
+  const [openFurnitureZone, setOpenFurnitureZone] = useState<
+    'living' | 'kitchen' | 'bedroom' | 'extras' | null
+  >(null);
   const projectMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (electricalPlaceKind) {
+      setElectricalOpen(true);
+    }
+  }, [electricalPlaceKind]);
 
   const isCustomApartment = Boolean(activeApartment);
   const activeAptBounds = activeApartment ? computeApartmentBounds(activeApartment.rooms) : null;
@@ -348,7 +384,7 @@ export function ControlDock({
     designConfig.entryFurniture ||
     designConfig.curtains;
 
-  const activeConceptId = DESIGN_PRESETS.find(
+  const activeConcept = DESIGN_PRESETS.find(
     (p) =>
       p.floorFinish === floorFinish &&
       p.design.wallFinish === designConfig.wallFinish &&
@@ -360,7 +396,32 @@ export function ControlDock({
       p.design.bedroom === designConfig.bedroom &&
       p.design.entryFurniture === designConfig.entryFurniture &&
       p.design.curtains === designConfig.curtains
-  )?.id;
+  );
+  const activeConceptId = activeConcept?.id;
+  const activeCeilingOption =
+    CEILING_STYLES.find((c) => c.id === designConfig.ceilingStyle) ?? CEILING_STYLES[0];
+  const activeTvOption =
+    TV_ZONE_STYLES.find((t) => t.id === designConfig.tvZone) ?? TV_ZONE_STYLES[0];
+  const activeSofaOption =
+    SOFA_STYLES.find((s) => s.id === designConfig.sofa) ?? SOFA_STYLES[0];
+  const activeKitchenOption =
+    KITCHEN_STYLES.find((k) => k.id === designConfig.kitchen) ?? KITCHEN_STYLES[0];
+  const activeBedroomOption =
+    BEDROOM_STYLES.find((b) => b.id === designConfig.bedroom) ?? BEDROOM_STYLES[0];
+  const paintedWallsCount = Object.keys(designConfig.wallPaints ?? {}).length;
+  const electricalItemsCount = designConfig.electricalItems?.length ?? 0;
+  const livingSummary = [
+    designConfig.tvZone !== 'none' ? activeTvOption.label : null,
+    designConfig.sofa !== 'none' ? activeSofaOption.label : null,
+  ]
+    .filter(Boolean)
+    .join(' · ') || 'Не выбрано';
+  const extrasSummary = [
+    designConfig.entryFurniture ? 'Прихожая' : null,
+    designConfig.curtains ? 'Шторы' : null,
+  ]
+    .filter(Boolean)
+    .join(' · ') || 'Выкл.';
 
   const handleStageAllFurniture = () => {
     onUpdateDesign({
@@ -725,57 +786,90 @@ export function ControlDock({
                     </div>
                   </div>
                 ) : (
-                  <>
-                    <div className="mb-1.5 flex items-center justify-between gap-2">
-                      <span className="text-[10px] font-medium tracking-wide text-[#9c9a93] uppercase">
-                        Готовые концепции
-                      </span>
+                  <div className="border border-white/10 bg-[#181b1a]">
+                    <div className="flex items-center">
                       <button
                         type="button"
-                        onClick={onResetDesign}
-                        className="flex items-center gap-1 px-1.5 py-0.5 text-[10px] text-[#a3a19a] transition-colors hover:bg-white/[0.05] hover:text-[#f0efec]"
-                        title="Вернуть базовую отделку без мебели"
+                        onClick={() => setConceptsOpen((v) => !v)}
+                        aria-expanded={conceptsOpen}
+                        className="flex min-w-0 flex-1 items-center justify-between gap-2 px-2.5 py-1.5 text-left transition-colors hover:bg-white/[0.03]"
                       >
-                        <RotateCcw className="h-2.5 w-2.5" />
-                        <span>Сброс</span>
-                      </button>
-                    </div>
-                    <div className="grid grid-cols-3 gap-1">
-                      {DESIGN_PRESETS.map((preset) => {
-                        const isSelected = activeConceptId === preset.id;
-                        return (
-                          <button
-                            key={preset.id}
-                            type="button"
-                            onClick={() => onApplyConcept(preset)}
-                            className={`flex flex-col gap-1 border px-1.5 py-1.5 text-left transition-colors ${
-                              isSelected
-                                ? 'border-[#7a9181] bg-[#222a24]'
-                                : 'border-white/8 bg-[#1c1f1e] hover:border-white/20 hover:bg-[#242826]'
-                            }`}
-                            title={preset.subtitle}
-                          >
-                            <div className="flex h-2 w-full overflow-hidden border border-white/10">
-                              {preset.swatches.map((hex, idx) => (
+                        <div className="min-w-0">
+                          <div className="text-[11px] leading-tight font-medium text-[#e9e7e0]">
+                            Готовые концепции
+                          </div>
+                          <div className="truncate text-[9.5px] leading-tight text-[#8f9992]">
+                            {activeConcept ? activeConcept.label : 'Свои настройки'}
+                          </div>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          {activeConcept && (
+                            <span className="flex h-2.5 w-7 overflow-hidden border border-white/15">
+                              {activeConcept.swatches.map((hex, idx) => (
                                 <span
                                   key={idx}
                                   className="h-full flex-1"
                                   style={{ backgroundColor: hex }}
                                 />
                               ))}
-                            </div>
-                            <span
-                              className={`line-clamp-2 text-[10px] leading-tight font-medium ${
-                                isSelected ? 'text-[#f0efec]' : 'text-[#cfcdc6]'
-                              }`}
-                            >
-                              {preset.label}
                             </span>
-                          </button>
-                        );
-                      })}
+                          )}
+                          {conceptsOpen ? (
+                            <ChevronUp className="h-3.5 w-3.5 text-[#9c9a93]" />
+                          ) : (
+                            <ChevronDown className="h-3.5 w-3.5 text-[#9c9a93]" />
+                          )}
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={onResetDesign}
+                        className="flex shrink-0 items-center gap-1 self-stretch border-l border-white/10 px-2 text-[10px] text-[#a3a19a] transition-colors hover:bg-white/[0.05] hover:text-[#f0efec]"
+                        title="Вернуть базовую отделку без мебели"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                        <span>Сброс</span>
+                      </button>
                     </div>
-                  </>
+
+                    {conceptsOpen && (
+                      <div className="grid grid-cols-3 gap-1 border-t border-white/10 bg-[#141715] p-1.5">
+                        {DESIGN_PRESETS.map((preset) => {
+                          const isSelected = activeConceptId === preset.id;
+                          return (
+                            <button
+                              key={preset.id}
+                              type="button"
+                              onClick={() => onApplyConcept(preset)}
+                              className={`flex flex-col gap-1 border px-1.5 py-1.5 text-left transition-colors ${
+                                isSelected
+                                  ? 'border-[#7a9181] bg-[#222a24]'
+                                  : 'border-white/8 bg-[#1c1f1e] hover:border-white/20 hover:bg-[#242826]'
+                              }`}
+                              title={preset.subtitle}
+                            >
+                              <div className="flex h-2 w-full overflow-hidden border border-white/10">
+                                {preset.swatches.map((hex, idx) => (
+                                  <span
+                                    key={idx}
+                                    className="h-full flex-1"
+                                    style={{ backgroundColor: hex }}
+                                  />
+                                ))}
+                              </div>
+                              <span
+                                className={`line-clamp-2 text-[10px] leading-tight font-medium ${
+                                  isSelected ? 'text-[#f0efec]' : 'text-[#cfcdc6]'
+                                }`}
+                              >
+                                {preset.label}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
                 )}
                 {editedObjectsCount > 0 && (
                   <div className="mt-2 border border-[#7a9181]/35 bg-[#191e1b]">
@@ -942,465 +1036,845 @@ export function ControlDock({
               {/* Scrollable Body */}
               <div className="overflow-y-auto p-2.5">
                 {activeTab === 'finishes' ? (
-                  <div className="flex flex-col gap-3.5">
-                    {/* Section 0: Paint Roller Tool — Per-Wall Interactive Painting */}
-                    <section aria-label="Валик покраски стен">
-                      <div className="mb-1.5 flex items-center justify-between gap-2">
-                        <h2 className="text-[10px] font-semibold tracking-wide text-[#b5b3ac] uppercase">
-                          Покраска стен · Валик
-                        </h2>
-                        {Object.keys(designConfig.wallPaints ?? {}).length > 0 && (
-                          <span className="font-mono-nums text-[10px] text-[#9ce2b4]">
-                            {Object.keys(designConfig.wallPaints ?? {}).length} ст.
-                          </span>
+                  <div className="flex flex-col gap-3">
+                    {/* Group 1: Interactive Tools (Paint Roller & Electrical Fixtures) */}
+                    <section aria-label="Инструменты отделки" className="flex flex-col gap-1.5">
+                      <div className="px-0.5 text-[10.5px] font-medium text-[#9c9a93]">
+                        Инструменты
+                      </div>
+
+                      {/* Tool A: Wall Paint Roller */}
+                      <div className="border border-white/10 bg-[#181b1a]">
+                        <button
+                          type="button"
+                          onClick={onTogglePaintTool}
+                          aria-pressed={paintToolActive}
+                          className={`flex w-full items-center justify-between gap-2 px-2.5 py-2 text-left transition-colors ${
+                            paintToolActive
+                              ? 'bg-[#223027] text-[#f3f6f4]'
+                              : 'text-[#dfddd6] hover:bg-white/[0.03]'
+                          }`}
+                        >
+                          <div className="flex min-w-0 items-center gap-2">
+                            <span
+                              className={`flex h-6 w-6 shrink-0 items-center justify-center border ${
+                                paintToolActive
+                                  ? 'border-[#9ce2b4]/70 bg-[#2d4234] text-[#b8f0cb]'
+                                  : 'border-white/12 bg-[#141715] text-[#aebbb2]'
+                              }`}
+                            >
+                              <PaintRoller className="h-3.5 w-3.5" />
+                            </span>
+                            <div className="min-w-0">
+                              <div className="text-[11px] leading-tight font-semibold">
+                                {paintToolActive ? 'Валик активен' : 'Покраска стен · Валик'}
+                              </div>
+                              <div className="truncate text-[9.5px] leading-tight text-[#96a099]">
+                                {paintToolActive
+                                  ? 'Наведите на стену и нажмите'
+                                  : paintedWallsCount > 0
+                                    ? `Покрашено стен: ${paintedWallsCount}`
+                                    : 'Выборочная покраска любой стены'}
+                              </div>
+                            </div>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            <span
+                              className="h-4 w-4 border border-white/25"
+                              style={{ backgroundColor: paintToolColor }}
+                            />
+                            {paintToolActive ? (
+                              <ChevronUp className="h-3.5 w-3.5 text-[#9ce2b4]" />
+                            ) : (
+                              <ChevronDown className="h-3.5 w-3.5 text-[#8f9490]" />
+                            )}
+                          </div>
+                        </button>
+
+                        {paintToolActive && (
+                          <div className="flex flex-col gap-2 border-t border-white/10 bg-[#141715] p-2">
+                            {/* Texture Selector */}
+                            <div>
+                              <div className="mb-1 text-[10px] font-medium text-[#9e9c95]">
+                                Текстура покрытия
+                              </div>
+                              <div className="grid grid-cols-2 gap-1">
+                                {WALL_PAINT_TEXTURES.map((tex) => {
+                                  const isSel = paintToolTexture === tex.id;
+                                  const swatchStyle: React.CSSProperties =
+                                    tex.id === 'smooth_matte'
+                                      ? {
+                                          backgroundColor: paintToolColor,
+                                        }
+                                      : tex.id === 'textured_paint'
+                                        ? {
+                                            backgroundImage:
+                                              'radial-gradient(rgba(255,255,255,0.26) 1px, transparent 1px), radial-gradient(rgba(0,0,0,0.2) 1px, transparent 1px)',
+                                            backgroundSize: '4px 4px',
+                                            backgroundPosition: '0 0, 2px 2px',
+                                            backgroundColor: paintToolColor,
+                                          }
+                                        : tex.id === 'decorative_plaster'
+                                          ? {
+                                              background: `linear-gradient(125deg, ${paintToolColor} 0%, rgba(255,255,255,0.24) 38%, ${paintToolColor} 58%, rgba(0,0,0,0.24) 100%), ${paintToolColor}`,
+                                            }
+                                          : tex.id === 'satin_silk'
+                                            ? {
+                                                background: `linear-gradient(110deg, rgba(0,0,0,0.14) 0%, rgba(255,255,255,0.42) 32%, rgba(0,0,0,0.12) 55%, rgba(255,255,255,0.34) 80%, rgba(0,0,0,0.14) 100%), ${paintToolColor}`,
+                                              }
+                                            : tex.id === 'microcement'
+                                              ? {
+                                                  backgroundImage:
+                                                    'radial-gradient(circle at 25% 40%, rgba(255,255,255,0.22), transparent 55%), radial-gradient(circle at 75% 65%, rgba(0,0,0,0.26), transparent 60%)',
+                                                  backgroundColor: paintToolColor,
+                                                }
+                                              : {
+                                                  backgroundImage:
+                                                    'repeating-linear-gradient(0deg, rgba(0,0,0,0.22) 0px, rgba(0,0,0,0.22) 1px, transparent 1px, transparent 3px, rgba(255,255,255,0.16) 3px, rgba(255,255,255,0.16) 4px)',
+                                                  backgroundColor: paintToolColor,
+                                                };
+                                  return (
+                                    <button
+                                      key={tex.id}
+                                      type="button"
+                                      onClick={() => onChangePaintToolTexture(tex.id)}
+                                      className={`flex flex-col border px-2 py-1.5 text-left transition-colors ${
+                                        isSel
+                                          ? 'border-[#7a9181] bg-[#222d26] text-[#f0efec]'
+                                          : 'border-white/10 bg-[#1c201e] text-[#c7c5be] hover:border-white/22 hover:bg-[#232725]'
+                                      }`}
+                                    >
+                                      <div className="mb-1 flex items-center justify-between gap-1.5">
+                                        <span
+                                          className="h-3.5 w-8 border border-white/20"
+                                          style={swatchStyle}
+                                        />
+                                        {isSel && (
+                                          <Check className="h-3 w-3 shrink-0 text-[#9ce2b4]" />
+                                        )}
+                                      </div>
+                                      <span className="text-[10.5px] leading-tight font-semibold">
+                                        {tex.label}
+                                      </span>
+                                      <span className="mt-0.5 text-[9px] leading-tight text-[#8f948f]">
+                                        {tex.subtitle}
+                                      </span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+
+                            {/* Color Palette Grid + Custom Color Picker */}
+                            <div>
+                              <div className="mb-1 flex items-center justify-between gap-2">
+                                <span className="text-[10px] font-medium text-[#9e9c95]">
+                                  Палитра цветов
+                                </span>
+                                <span className="truncate text-[9.5px] text-[#aebbb2]">
+                                  {WALL_PAINT_PALETTE.find(
+                                    (c) => c.hex.toLowerCase() === paintToolColor.toLowerCase()
+                                  )?.name ?? paintToolColor.toUpperCase()}
+                                </span>
+                              </div>
+                              <div className="grid grid-cols-8 gap-1">
+                                {WALL_PAINT_PALETTE.map((swatch) => {
+                                  const isSel =
+                                    swatch.hex.toLowerCase() === paintToolColor.toLowerCase();
+                                  return (
+                                    <button
+                                      key={swatch.hex}
+                                      type="button"
+                                      title={`${swatch.name} (${swatch.hex.toUpperCase()})`}
+                                      aria-label={swatch.name}
+                                      onClick={() => onChangePaintToolColor(swatch.hex)}
+                                      className={`relative h-6 w-full border transition-transform ${
+                                        isSel
+                                          ? 'z-10 scale-105 border-white ring-1 ring-[#9ce2b4]'
+                                          : 'border-white/15 hover:scale-105 hover:border-white/55'
+                                      }`}
+                                      style={{ backgroundColor: swatch.hex }}
+                                    />
+                                  );
+                                })}
+                              </div>
+
+                              <label className="mt-1.5 flex cursor-pointer items-center justify-between gap-2 border border-white/10 bg-[#1b1f1e] px-2 py-1 transition-colors hover:border-white/25">
+                                <span className="text-[10px] text-[#c7c5be]">
+                                  Свой оттенок
+                                </span>
+                                <div className="flex items-center gap-1.5">
+                                  <span className="font-mono-nums text-[10px] text-[#9eb0a4]">
+                                    {paintToolColor.toUpperCase()}
+                                  </span>
+                                  <input
+                                    type="color"
+                                    value={paintToolColor}
+                                    onChange={(e) => onChangePaintToolColor(e.target.value)}
+                                    aria-label="Выбрать произвольный цвет покраски стен"
+                                    className="h-4 w-6 cursor-pointer border-0 bg-transparent p-0"
+                                  />
+                                </div>
+                              </label>
+                            </div>
+
+                            <p className="text-[9.5px] leading-snug text-[#99a39c]">
+                              Наведите на стену для предпросмотра, нажмите для покраски и подтвердите
+                              действием на стене.
+                            </p>
+
+                            {paintedWallsCount > 0 && (
+                              <button
+                                type="button"
+                                onClick={onClearAllWallPaints}
+                                className="flex w-full items-center justify-center gap-1.5 border border-white/10 bg-[#1a1d1c] px-2 py-1 text-[10px] font-medium text-[#c5bbb7] transition-colors hover:border-[#c97e7e]/50 hover:bg-[#2a1d1d] hover:text-[#f2c8c8]"
+                              >
+                                <RotateCcw className="h-3 w-3" />
+                                <span>Сбросить покраску стен ({paintedWallsCount})</span>
+                              </button>
+                            )}
+                          </div>
                         )}
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={onTogglePaintTool}
-                        aria-pressed={paintToolActive}
-                        className={`flex w-full items-center justify-between gap-2 border px-2.5 py-2 text-left transition-colors ${
-                          paintToolActive
-                            ? 'border-[#7a9181] bg-[#223027] text-[#f3f6f4]'
-                            : 'border-white/12 bg-[#1c201e] text-[#dfddd6] hover:border-white/25 hover:bg-[#232826]'
-                        }`}
-                      >
-                        <div className="flex items-center gap-2">
-                          <span
-                            className={`flex h-6 w-6 shrink-0 items-center justify-center border ${
-                              paintToolActive
-                                ? 'border-[#9ce2b4]/70 bg-[#2d4234] text-[#b8f0cb]'
-                                : 'border-white/12 bg-[#161918] text-[#aebbb2]'
-                            }`}
-                          >
-                            <PaintRoller className="h-3.5 w-3.5" />
-                          </span>
-                          <div className="min-w-0">
-                            <div className="text-[11px] leading-tight font-semibold">
-                              {paintToolActive ? 'Валик активен' : 'Взять валик'}
-                            </div>
-                            <div className="text-[9.5px] leading-tight text-[#9ea9a1]">
-                              {paintToolActive
-                                ? 'Наведите на стену и нажмите'
-                                : 'Выборочная покраска любой стены'}
+                      {/* Tool B: Electrical Sockets & Switches (Collapsible Drawer / Шторка) */}
+                      <div className="border border-white/10 bg-[#181b1a]">
+                        <button
+                          type="button"
+                          onClick={() => setElectricalOpen((v) => !v)}
+                          aria-expanded={electricalOpen}
+                          className={`flex w-full items-center justify-between gap-2 px-2.5 py-2 text-left transition-colors ${
+                            electricalOpen || electricalPlaceKind
+                              ? 'bg-[#222019] text-[#f6f1e4]'
+                              : 'text-[#dfddd6] hover:bg-white/[0.03]'
+                          }`}
+                        >
+                          <div className="flex min-w-0 items-center gap-2">
+                            <span
+                              className={`flex h-6 w-6 shrink-0 items-center justify-center border ${
+                                electricalOpen || electricalPlaceKind
+                                  ? 'border-[#e4b468]/65 bg-[#31291b] text-[#f2ca7d]'
+                                  : 'border-white/12 bg-[#141715] text-[#d6b779]'
+                              }`}
+                            >
+                              <Plug className="h-3.5 w-3.5" />
+                            </span>
+                            <div className="min-w-0">
+                              <div className="text-[11px] leading-tight font-semibold">
+                                Розетки и выключатели
+                              </div>
+                              <div className="truncate text-[9.5px] leading-tight text-[#96a099]">
+                                {electricalItemsCount > 0
+                                  ? `Установлено: ${electricalItemsCount} шт. · двойной клик меняет цвет`
+                                  : 'Перетяните на стену с рулеткой от центра'}
+                              </div>
                             </div>
                           </div>
-                        </div>
-                        <span
-                          className="h-4 w-4 shrink-0 border border-white/25"
-                          style={{ backgroundColor: paintToolColor }}
-                        />
-                      </button>
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            <span
+                              className="h-4 w-4 border border-white/25"
+                              style={{ backgroundColor: electricalDefaultColor }}
+                            />
+                            {electricalOpen ? (
+                              <ChevronUp className="h-3.5 w-3.5 text-[#e4b468]" />
+                            ) : (
+                              <ChevronDown className="h-3.5 w-3.5 text-[#8f9490]" />
+                            )}
+                          </div>
+                        </button>
 
-                      {paintToolActive && (
-                        <div className="mt-1.5 flex flex-col gap-2 border border-[#7a9181]/45 bg-[#161918] p-2">
-                          {/* Texture Selector */}
-                          <div>
-                            <div className="mb-1 text-[9.5px] font-semibold tracking-wide text-[#9e9c95] uppercase">
-                              Текстура покрытия
+                        {electricalOpen && (
+                          <div className="border-t border-white/10 bg-[#141715] p-2">
+                            {/* Default frame color strip */}
+                            <div className="mb-2 flex items-center justify-between gap-2">
+                              <span className="text-[10px] font-medium text-[#9e9c95]">
+                                Цвет рамки
+                              </span>
+                              <div className="flex items-center gap-1">
+                                {ELECTRICAL_COLORS.map((col) => {
+                                  const isSel =
+                                    col.hex.toLowerCase() === electricalDefaultColor.toLowerCase();
+                                  return (
+                                    <button
+                                      key={col.hex}
+                                      type="button"
+                                      title={col.name}
+                                      aria-label={col.name}
+                                      onClick={() => onChangeElectricalDefaultColor(col.hex)}
+                                      className={`h-4 w-4 border transition-transform ${
+                                        isSel
+                                          ? 'scale-110 border-white ring-1 ring-[#f2c977]'
+                                          : 'border-white/20 hover:scale-105 hover:border-white/60'
+                                      }`}
+                                      style={{ backgroundColor: col.hex }}
+                                    />
+                                  );
+                                })}
+                              </div>
                             </div>
+
+                            {/* Orientation switcher for 2- and 3-gang sockets */}
+                            <div className="mb-2 flex items-center justify-between gap-2">
+                              <span className="text-[10px] font-medium text-[#9e9c95]">
+                                2–3 розетки
+                              </span>
+                              <div className="grid grid-cols-2 border border-white/10 bg-[#111412] p-0.5">
+                                <button
+                                  type="button"
+                                  onClick={() => onChangeElectricalOrientation('horizontal')}
+                                  className={`px-2 py-0.5 text-[9.5px] font-medium transition-colors ${
+                                    electricalOrientation === 'horizontal'
+                                      ? 'bg-[#2a312c] text-[#f0efec]'
+                                      : 'text-[#969a95] hover:text-[#dfddd6]'
+                                  }`}
+                                >
+                                  Гориз.
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => onChangeElectricalOrientation('vertical')}
+                                  className={`px-2 py-0.5 text-[9.5px] font-medium transition-colors ${
+                                    electricalOrientation === 'vertical'
+                                      ? 'bg-[#2e291c] text-[#f5dfb1]'
+                                      : 'text-[#969a95] hover:text-[#dfddd6]'
+                                  }`}
+                                >
+                                  Вертик.
+                                </button>
+                              </div>
+                            </div>
+
+                            {/* Draggable fixture cards */}
                             <div className="grid grid-cols-2 gap-1">
-                              {WALL_PAINT_TEXTURES.map((tex) => {
-                                const isSel = paintToolTexture === tex.id;
-                                const swatchStyle: React.CSSProperties =
-                                  tex.id === 'smooth_matte'
-                                    ? {
-                                        backgroundColor: paintToolColor,
-                                      }
-                                    : tex.id === 'textured_paint'
-                                      ? {
-                                          backgroundImage:
-                                            'radial-gradient(rgba(255,255,255,0.26) 1px, transparent 1px), radial-gradient(rgba(0,0,0,0.2) 1px, transparent 1px)',
-                                          backgroundSize: '4px 4px',
-                                          backgroundPosition: '0 0, 2px 2px',
-                                          backgroundColor: paintToolColor,
-                                        }
-                                      : tex.id === 'decorative_plaster'
-                                        ? {
-                                            background: `linear-gradient(125deg, ${paintToolColor} 0%, rgba(255,255,255,0.24) 38%, ${paintToolColor} 58%, rgba(0,0,0,0.24) 100%), ${paintToolColor}`,
-                                          }
-                                        : tex.id === 'satin_silk'
-                                          ? {
-                                              background: `linear-gradient(110deg, rgba(0,0,0,0.14) 0%, rgba(255,255,255,0.42) 32%, rgba(0,0,0,0.12) 55%, rgba(255,255,255,0.34) 80%, rgba(0,0,0,0.14) 100%), ${paintToolColor}`,
-                                            }
-                                          : tex.id === 'microcement'
-                                            ? {
-                                                backgroundImage:
-                                                  'radial-gradient(circle at 25% 40%, rgba(255,255,255,0.22), transparent 55%), radial-gradient(circle at 75% 65%, rgba(0,0,0,0.26), transparent 60%)',
-                                                backgroundColor: paintToolColor,
-                                              }
-                                            : {
-                                                backgroundImage:
-                                                  'repeating-linear-gradient(0deg, rgba(0,0,0,0.22) 0px, rgba(0,0,0,0.22) 1px, transparent 1px, transparent 3px, rgba(255,255,255,0.16) 3px, rgba(255,255,255,0.16) 4px)',
-                                                backgroundColor: paintToolColor,
-                                              };
+                              {ELECTRICAL_CATALOG.map((item) => {
+                                const isActivePlace = electricalPlaceKind === item.kind;
+                                const isVert =
+                                  supportsVerticalOrientation(item.kind) &&
+                                  electricalOrientation === 'vertical';
+                                const isDarkFace =
+                                  electricalDefaultColor.toLowerCase() === '#1e2022' ||
+                                  electricalDefaultColor.toLowerCase() === '#494c50' ||
+                                  electricalDefaultColor.toLowerCase() === '#7c5d49';
+                                const strokeCol = isDarkFace
+                                  ? 'rgba(255,255,255,0.45)'
+                                  : 'rgba(20,22,24,0.65)';
+                                const pinCol = isDarkFace ? '#0a0b0c' : '#181a1c';
+                                const dimSubtitle = isVert
+                                  ? `${item.gangs} поста · 8.4×${(item.widthM * 100).toFixed(1)} см`
+                                  : item.subtitle;
+
                                 return (
                                   <button
-                                    key={tex.id}
+                                    key={item.kind}
                                     type="button"
-                                    onClick={() => onChangePaintToolTexture(tex.id)}
-                                    className={`flex flex-col border px-2 py-1.5 text-left transition-colors ${
-                                      isSel
-                                        ? 'border-[#7a9181] bg-[#222d26] text-[#f0efec]'
-                                        : 'border-white/10 bg-[#1c201e] text-[#c7c5be] hover:border-white/22 hover:bg-[#232725]'
+                                    onPointerDown={(e) => {
+                                      if (e.button !== 0 && e.pointerType === 'mouse') return;
+                                      e.preventDefault();
+                                      onStartElectricalDrag(item.kind, e.clientX, e.clientY);
+                                    }}
+                                    className={`group flex cursor-grab touch-none items-center gap-2 border px-2 py-1.5 text-left transition-colors select-none active:cursor-grabbing ${
+                                      isActivePlace
+                                        ? 'border-[#e8c170] bg-[#2a261b] text-[#faf5e6]'
+                                        : 'border-white/10 bg-[#1c201e] text-[#d8d6cf] hover:border-[#d8b878]/55 hover:bg-[#232622]'
                                     }`}
                                   >
-                                    <div className="mb-1 flex items-center justify-between gap-1.5">
-                                      <span
-                                        className="h-3.5 w-8 border border-white/20"
-                                        style={swatchStyle}
-                                      />
-                                      {isSel && (
-                                        <Check className="h-3 w-3 shrink-0 text-[#9ce2b4]" />
+                                    <div className="flex h-8 w-10 shrink-0 items-center justify-center">
+                                      {item.category === 'socket' ? (
+                                        isVert ? (
+                                          <svg
+                                            viewBox={`0 0 20 ${item.gangs === 3 ? 44 : 32}`}
+                                            className="h-7 max-w-full"
+                                          >
+                                            <rect
+                                              x="1"
+                                              y="1"
+                                              width="18"
+                                              height={(item.gangs === 3 ? 44 : 32) - 2}
+                                              rx="1.5"
+                                              fill={electricalDefaultColor}
+                                              stroke={strokeCol}
+                                              strokeWidth="1.2"
+                                            />
+                                            {Array.from({ length: item.gangs }).map((_, idx) => {
+                                              const cy = 10 + idx * 12;
+                                              return (
+                                                <g key={idx}>
+                                                  <circle
+                                                    cx="10"
+                                                    cy={cy}
+                                                    r="4.8"
+                                                    fill="none"
+                                                    stroke={strokeCol}
+                                                    strokeWidth="1"
+                                                  />
+                                                  <circle cx="8.1" cy={cy} r="1.1" fill={pinCol} />
+                                                  <circle cx="11.9" cy={cy} r="1.1" fill={pinCol} />
+                                                </g>
+                                              );
+                                            })}
+                                          </svg>
+                                        ) : (
+                                          <svg
+                                            viewBox={`0 0 ${item.gangs === 3 ? 44 : item.gangs === 2 ? 32 : 20} 20`}
+                                            className="h-5 max-w-full"
+                                          >
+                                            <rect
+                                              x="1"
+                                              y="1"
+                                              width={(item.gangs === 3 ? 44 : item.gangs === 2 ? 32 : 20) - 2}
+                                              height="18"
+                                              rx="1.5"
+                                              fill={electricalDefaultColor}
+                                              stroke={strokeCol}
+                                              strokeWidth="1.2"
+                                            />
+                                            {Array.from({ length: item.gangs }).map((_, idx) => {
+                                              const cx = 10 + idx * 12;
+                                              return (
+                                                <g key={idx}>
+                                                  <circle
+                                                    cx={cx}
+                                                    cy="10"
+                                                    r="4.8"
+                                                    fill="none"
+                                                    stroke={strokeCol}
+                                                    strokeWidth="1"
+                                                  />
+                                                  <circle cx={cx - 1.9} cy="10" r="1.1" fill={pinCol} />
+                                                  <circle cx={cx + 1.9} cy="10" r="1.1" fill={pinCol} />
+                                                </g>
+                                              );
+                                            })}
+                                          </svg>
+                                        )
+                                      ) : (
+                                        <svg viewBox="0 0 20 20" className="h-5 w-5">
+                                          <rect
+                                            x="1"
+                                            y="1"
+                                            width="18"
+                                            height="18"
+                                            rx="1.5"
+                                            fill={electricalDefaultColor}
+                                            stroke={strokeCol}
+                                            strokeWidth="1.2"
+                                          />
+                                          {item.kind === 'switch_1' ? (
+                                            <rect
+                                              x="4.5"
+                                              y="4.5"
+                                              width="11"
+                                              height="11"
+                                              rx="0.8"
+                                              fill="none"
+                                              stroke={strokeCol}
+                                              strokeWidth="1.1"
+                                            />
+                                          ) : (
+                                            <>
+                                              <rect
+                                                x="4.2"
+                                                y="4.5"
+                                                width="5.2"
+                                                height="11"
+                                                rx="0.6"
+                                                fill="none"
+                                                stroke={strokeCol}
+                                                strokeWidth="1"
+                                              />
+                                              <rect
+                                                x="10.6"
+                                                y="4.5"
+                                                width="5.2"
+                                                height="11"
+                                                rx="0.6"
+                                                fill="none"
+                                                stroke={strokeCol}
+                                                strokeWidth="1"
+                                              />
+                                            </>
+                                          )}
+                                        </svg>
                                       )}
                                     </div>
-                                    <span className="text-[10.5px] leading-tight font-semibold">
-                                      {tex.label}
+                                    <div className="min-w-0 flex-1">
+                                      <div className="truncate text-[10.5px] leading-tight font-semibold">
+                                        {item.shortLabel}
+                                      </div>
+                                      <div className="truncate text-[8.5px] leading-tight text-[#8f948f]">
+                                        {dimSubtitle}
+                                      </div>
+                                    </div>
+                                  </button>
+                                );
+                              })}
+                            </div>
+
+                            <p className="mt-1.5 text-[9.5px] leading-snug text-[#99a39c]">
+                              Перетяните на стену — появится рулетка от центра. Двойной клик по
+                              розетке или выключателю меняет цвет и отступы.
+                            </p>
+
+                            {electricalItemsCount > 0 && (
+                              <button
+                                type="button"
+                                onClick={onClearAllElectricalItems}
+                                className="mt-1.5 flex w-full items-center justify-center gap-1.5 border border-white/10 bg-[#1a1d1c] px-2 py-1 text-[10px] font-medium text-[#c5bbb7] transition-colors hover:border-[#c97e7e]/50 hover:bg-[#2a1d1d] hover:text-[#f2c8c8]"
+                              >
+                                <Trash2 className="h-3 w-3" />
+                                <span>Удалить всю электрику ({electricalItemsCount})</span>
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </section>
+
+                    {/* Group 2: Base Surfaces (Walls, Floor, Ceiling — Clean Collapsible Accordions) */}
+                    <section aria-label="Базовые поверхности" className="flex flex-col gap-1.5">
+                      <div className="px-0.5 text-[10.5px] font-medium text-[#9c9a93]">
+                        Базовые поверхности
+                      </div>
+
+                      <div className="divide-y divide-white/8 border border-white/10 bg-[#181b1a]">
+                        {/* Accordion 1: Base Wall Finishes (10) */}
+                        <div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setOpenSurfaceSection((cur) => (cur === 'walls' ? null : 'walls'))
+                            }
+                            aria-expanded={openSurfaceSection === 'walls'}
+                            className="flex w-full items-center justify-between gap-2 px-2.5 py-2 text-left transition-colors hover:bg-white/[0.03]"
+                          >
+                            <div className="flex min-w-0 items-center gap-2">
+                              <span
+                                className="h-5 w-5 shrink-0 border border-white/20"
+                                style={{ backgroundColor: activeWallOption.swatchHex }}
+                              />
+                              <div className="min-w-0">
+                                <div className="text-[11px] leading-tight font-medium text-[#eceae3]">
+                                  Стены
+                                </div>
+                                <div className="truncate text-[9.5px] leading-tight text-[#8f9992]">
+                                  {wallSummaryLabel} · {editingWallOption.code}
+                                </div>
+                              </div>
+                            </div>
+                            {openSurfaceSection === 'walls' ? (
+                              <ChevronUp className="h-3.5 w-3.5 shrink-0 text-[#9cb8a4]" />
+                            ) : (
+                              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#8f9490]" />
+                            )}
+                          </button>
+
+                          {openSurfaceSection === 'walls' && (
+                            <div className="border-t border-white/8 bg-[#141715] p-2">
+                              {/* Per-Room Wall Zone Switcher */}
+                              <div className="mb-1.5 grid grid-cols-2 border border-white/10 bg-[#111412] p-0.5">
+                                <button
+                                  type="button"
+                                  onClick={() => onChangeWallZoneTab('main')}
+                                  className={`flex items-center justify-center gap-1.5 px-2 py-1 text-[10.5px] font-medium transition-colors ${
+                                    wallZoneTab === 'main'
+                                      ? 'bg-[#2a312c] text-[#f0efec]'
+                                      : 'text-[#9a9890] hover:text-[#dfddd6]'
+                                  }`}
+                                >
+                                  <span
+                                    className="h-2.5 w-2.5 shrink-0 border border-white/25"
+                                    style={{ backgroundColor: activeWallOption.swatchHex }}
+                                  />
+                                  <span className="truncate">Гостиная / Кухня</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => onChangeWallZoneTab('bedroom')}
+                                  className={`flex items-center justify-center gap-1.5 px-2 py-1 text-[10.5px] font-medium transition-colors ${
+                                    wallZoneTab === 'bedroom'
+                                      ? 'bg-[#2a312c] text-[#f0efec]'
+                                      : 'text-[#9a9890] hover:text-[#dfddd6]'
+                                  }`}
+                                >
+                                  <span
+                                    className="h-2.5 w-2.5 shrink-0 border border-white/25"
+                                    style={{ backgroundColor: activeBedroomWallOption.swatchHex }}
+                                  />
+                                  <span className="truncate">Спальня</span>
+                                </button>
+                              </div>
+
+                              {/* Quick sync option when editing Bedroom walls */}
+                              {wallZoneTab === 'bedroom' && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onUpdateDesign({
+                                      bedroomWallFinish:
+                                        designConfig.bedroomWallFinish === 'same'
+                                          ? activeBedroomWallOption.id
+                                          : 'same',
+                                    })
+                                  }
+                                  className={`mb-1.5 flex w-full items-center justify-between border px-2 py-1 text-[10px] transition-colors ${
+                                    designConfig.bedroomWallFinish === 'same'
+                                      ? 'border-[#7a9181]/70 bg-[#1e2621] text-[#d5e3d8]'
+                                      : 'border-white/10 bg-[#1a1d1c] text-[#a3a19a] hover:border-white/20 hover:text-[#e5e3dc]'
+                                  }`}
+                                >
+                                  <span>Как в гостиной ({activeWallOption.shortLabel})</span>
+                                  {designConfig.bedroomWallFinish === 'same' && (
+                                    <Check className="h-3 w-3 shrink-0 text-[#9cb8a4]" />
+                                  )}
+                                </button>
+                              )}
+
+                              <div
+                                className="grid grid-cols-2 gap-1"
+                                role="radiogroup"
+                                aria-label={
+                                  wallZoneTab === 'main'
+                                    ? 'Отделка стен гостиной и кухни'
+                                    : 'Отделка стен спальни'
+                                }
+                              >
+                                {WALL_FINISHES.map((opt) => {
+                                  const isActive =
+                                    wallZoneTab === 'main'
+                                      ? designConfig.wallFinish === opt.id
+                                      : resolvedBedroomWallId === opt.id;
+                                  return (
+                                    <button
+                                      key={opt.id}
+                                      type="button"
+                                      role="radio"
+                                      aria-checked={isActive}
+                                      onClick={() =>
+                                        wallZoneTab === 'main'
+                                          ? onUpdateDesign({ wallFinish: opt.id })
+                                          : onUpdateDesign({ bedroomWallFinish: opt.id })
+                                      }
+                                      className={`flex items-center gap-2 border px-1.5 py-1.5 text-left transition-colors ${
+                                        isActive
+                                          ? 'border-[#7a9181] bg-[#222a24]'
+                                          : 'border-white/8 bg-[#1d201f] hover:border-white/20 hover:bg-[#242826]'
+                                      }`}
+                                    >
+                                      <div
+                                        className="relative h-6 w-6 shrink-0 overflow-hidden border border-white/18"
+                                        style={
+                                          opt.finishType === 'limewash' && opt.accentHex
+                                            ? {
+                                                background: `linear-gradient(135deg, ${opt.swatchHex} 0%, ${opt.accentHex} 55%, ${opt.swatchHex} 100%)`,
+                                              }
+                                            : { backgroundColor: opt.swatchHex }
+                                        }
+                                      >
+                                        {opt.finishType === 'accent' && opt.accentHex && (
+                                          <span
+                                            className="absolute inset-y-0 right-0 w-1/2"
+                                            style={{ backgroundColor: opt.accentHex }}
+                                          />
+                                        )}
+                                        {opt.finishType === 'molding' && (
+                                          <span className="absolute inset-[3px] border border-[#8e887d]/70" />
+                                        )}
+                                      </div>
+
+                                      <div className="min-w-0 flex-1">
+                                        <div
+                                          className={`truncate text-[10.5px] leading-tight font-medium ${
+                                            isActive ? 'text-[#f0efec]' : 'text-[#d4d2cb]'
+                                          }`}
+                                        >
+                                          {opt.label}
+                                        </div>
+                                        <div className="font-mono-nums truncate text-[9.5px] text-[#8f8d86]">
+                                          {opt.code}
+                                        </div>
+                                      </div>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+
+                              <p className="mt-1.5 text-[10px] leading-snug text-[#9ea6a0]">
+                                {editingWallOption.note}
+                              </p>
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Accordion 2: Floor Finish (5) */}
+                        <div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setOpenSurfaceSection((cur) => (cur === 'floor' ? null : 'floor'))
+                            }
+                            aria-expanded={openSurfaceSection === 'floor'}
+                            className="flex w-full items-center justify-between gap-2 px-2.5 py-2 text-left transition-colors hover:bg-white/[0.03]"
+                          >
+                            <div className="flex min-w-0 items-center gap-2">
+                              <span
+                                className="h-5 w-5 shrink-0 border border-white/20"
+                                style={{ backgroundColor: activeFinishOption.swatchColor }}
+                              />
+                              <div className="min-w-0">
+                                <div className="text-[11px] leading-tight font-medium text-[#eceae3]">
+                                  Пол
+                                </div>
+                                <div className="truncate text-[9.5px] leading-tight text-[#8f9992]">
+                                  {activeFinishOption.label}
+                                </div>
+                              </div>
+                            </div>
+                            {openSurfaceSection === 'floor' ? (
+                              <ChevronUp className="h-3.5 w-3.5 shrink-0 text-[#9cb8a4]" />
+                            ) : (
+                              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#8f9490]" />
+                            )}
+                          </button>
+
+                          {openSurfaceSection === 'floor' && (
+                            <div
+                              className="flex flex-col gap-1 border-t border-white/8 bg-[#141715] p-2"
+                              role="radiogroup"
+                              aria-label="Покрытие пола"
+                            >
+                              {FLOOR_FINISHES.map((opt, idx) => {
+                                const isActive = floorFinish === opt.id;
+                                const isDisabled = !opt.ready;
+                                return (
+                                  <button
+                                    key={opt.id}
+                                    type="button"
+                                    role="radio"
+                                    aria-checked={isActive}
+                                    disabled={isDisabled}
+                                    onClick={() => onChangeFloorFinish(opt.id)}
+                                    className={`group flex w-full items-center gap-2.5 border px-2 py-1.5 text-left transition-colors ${
+                                      isActive
+                                        ? 'border-[#7a9181] bg-[#222a24]'
+                                        : isDisabled
+                                          ? 'cursor-not-allowed border-white/5 bg-[#1b1d1c]/70 opacity-55'
+                                          : 'border-white/8 bg-[#1d201f] hover:border-white/20 hover:bg-[#242826]'
+                                    }`}
+                                  >
+                                    <div
+                                      className="relative h-7 w-7 shrink-0 overflow-hidden border border-white/15"
+                                      style={{ backgroundColor: opt.swatchColor }}
+                                    >
+                                      {opt.swatchSrc ? (
+                                        <>
+                                          <img
+                                            src={opt.swatchSrc}
+                                            alt={opt.label}
+                                            referrerPolicy="no-referrer"
+                                            className="h-full w-full object-cover grayscale-[0.55] contrast-[0.95] brightness-[1.06]"
+                                          />
+                                          <div
+                                            className="pointer-events-none absolute inset-0 opacity-85 mix-blend-color"
+                                            style={{ backgroundColor: opt.swatchColor }}
+                                          />
+                                        </>
+                                      ) : (
+                                        <div className="font-mono-nums flex h-full w-full items-center justify-center text-[10px] text-white/50">
+                                          {idx < 2 ? `${idx + 1}` : '0'}
+                                        </div>
+                                      )}
+                                    </div>
+
+                                    <div className="min-w-0 flex-1">
+                                      <div
+                                        className={`truncate text-[10.5px] leading-tight font-medium ${
+                                          isActive ? 'text-[#f0efec]' : 'text-[#d4d2cb]'
+                                        }`}
+                                      >
+                                        {opt.label}
+                                      </div>
+                                      <div className="mt-0.5 truncate text-[9.5px] leading-tight text-[#96948d]">
+                                        {opt.subtitle}
+                                      </div>
+                                    </div>
+
+                                    {isActive && (
+                                      <Check className="h-3.5 w-3.5 shrink-0 text-[#9cb8a4]" />
+                                    )}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Accordion 3: Stretch Ceiling (3) */}
+                        <div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setOpenSurfaceSection((cur) => (cur === 'ceiling' ? null : 'ceiling'))
+                            }
+                            aria-expanded={openSurfaceSection === 'ceiling'}
+                            className="flex w-full items-center justify-between gap-2 px-2.5 py-2 text-left transition-colors hover:bg-white/[0.03]"
+                          >
+                            <div className="flex min-w-0 items-center gap-2">
+                              <span className="flex h-5 w-5 shrink-0 items-center justify-center border border-white/15 bg-[#1e2321] text-[#9eb0a3]">
+                                <Lamp className="h-3 w-3" />
+                              </span>
+                              <div className="min-w-0">
+                                <div className="text-[11px] leading-tight font-medium text-[#eceae3]">
+                                  Натяжной потолок
+                                </div>
+                                <div className="truncate text-[9.5px] leading-tight text-[#8f9992]">
+                                  {activeCeilingOption.label} · {activeCeilingOption.subtitle}
+                                </div>
+                              </div>
+                            </div>
+                            {openSurfaceSection === 'ceiling' ? (
+                              <ChevronUp className="h-3.5 w-3.5 shrink-0 text-[#9cb8a4]" />
+                            ) : (
+                              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#8f9490]" />
+                            )}
+                          </button>
+
+                          {openSurfaceSection === 'ceiling' && (
+                            <div
+                              className="grid grid-cols-3 gap-1 border-t border-white/8 bg-[#141715] p-2"
+                              role="radiogroup"
+                              aria-label="Сценарий натяжного потолка"
+                            >
+                              {CEILING_STYLES.map((opt) => {
+                                const isActive = designConfig.ceilingStyle === opt.id;
+                                return (
+                                  <button
+                                    key={opt.id}
+                                    type="button"
+                                    role="radio"
+                                    aria-checked={isActive}
+                                    onClick={() => onUpdateDesign({ ceilingStyle: opt.id })}
+                                    className={`flex flex-col border px-1.5 py-1.5 text-left transition-colors ${
+                                      isActive
+                                        ? 'border-[#7a9181] bg-[#222a24]'
+                                        : 'border-white/8 bg-[#1d201f] hover:border-white/20 hover:bg-[#242826]'
+                                    }`}
+                                  >
+                                    <span
+                                      className={`text-[10.5px] leading-tight font-medium ${
+                                        isActive ? 'text-[#f0efec]' : 'text-[#d4d2cb]'
+                                      }`}
+                                    >
+                                      {opt.label}
                                     </span>
-                                    <span className="mt-0.5 text-[9px] leading-tight text-[#8f948f]">
-                                      {tex.subtitle}
+                                    <span className="mt-0.5 text-[9px] leading-tight text-[#8f8d86]">
+                                      {opt.subtitle}
                                     </span>
                                   </button>
                                 );
                               })}
                             </div>
-                          </div>
-
-                          {/* Color Palette Grid + Custom Color Picker */}
-                          <div>
-                            <div className="mb-1 flex items-center justify-between gap-2">
-                              <span className="text-[9.5px] font-semibold tracking-wide text-[#9e9c95] uppercase">
-                                Палитра цветов
-                              </span>
-                              <span className="truncate text-[9.5px] text-[#aebbb2]">
-                                {WALL_PAINT_PALETTE.find(
-                                  (c) => c.hex.toLowerCase() === paintToolColor.toLowerCase()
-                                )?.name ?? paintToolColor.toUpperCase()}
-                              </span>
-                            </div>
-                            <div className="grid grid-cols-8 gap-1">
-                              {WALL_PAINT_PALETTE.map((swatch) => {
-                                const isSel =
-                                  swatch.hex.toLowerCase() === paintToolColor.toLowerCase();
-                                return (
-                                  <button
-                                    key={swatch.hex}
-                                    type="button"
-                                    title={`${swatch.name} (${swatch.hex.toUpperCase()})`}
-                                    aria-label={swatch.name}
-                                    onClick={() => onChangePaintToolColor(swatch.hex)}
-                                    className={`relative h-6 w-full border transition-transform ${
-                                      isSel
-                                        ? 'z-10 scale-105 border-white ring-1 ring-[#9ce2b4]'
-                                        : 'border-white/15 hover:scale-105 hover:border-white/55'
-                                    }`}
-                                    style={{ backgroundColor: swatch.hex }}
-                                  />
-                                );
-                              })}
-                            </div>
-
-                            <label className="mt-1.5 flex cursor-pointer items-center justify-between gap-2 border border-white/10 bg-[#1b1f1e] px-2 py-1 transition-colors hover:border-white/25">
-                              <span className="text-[10px] text-[#c7c5be]">
-                                Свой оттенок из палитры
-                              </span>
-                              <div className="flex items-center gap-1.5">
-                                <span className="font-mono-nums text-[10px] text-[#9eb0a4]">
-                                  {paintToolColor.toUpperCase()}
-                                </span>
-                                <input
-                                  type="color"
-                                  value={paintToolColor}
-                                  onChange={(e) => onChangePaintToolColor(e.target.value)}
-                                  aria-label="Выбрать произвольный цвет покраски стен"
-                                  className="h-4 w-6 cursor-pointer border-0 bg-transparent p-0"
-                                />
-                              </div>
-                            </label>
-                          </div>
-
-                          <p className="border-l-2 border-[#7a9181]/60 bg-[#1b201e] px-2 py-1 text-[9.5px] leading-snug text-[#b7c0ba]">
-                            Наведите курсор на любую стену для предпросмотра. Нажмите — стена
-                            перекрасится, а на ней появятся кнопки «Применить» и «Отменить».
-                          </p>
-                        </div>
-                      )}
-
-                      {Object.keys(designConfig.wallPaints ?? {}).length > 0 && (
-                        <button
-                          type="button"
-                          onClick={onClearAllWallPaints}
-                          className="mt-1.5 flex w-full items-center justify-center gap-1.5 border border-white/10 bg-[#1a1d1c] px-2 py-1 text-[10px] font-medium text-[#c5bbb7] transition-colors hover:border-[#c97e7e]/50 hover:bg-[#2a1d1d] hover:text-[#f2c8c8]"
-                        >
-                          <RotateCcw className="h-3 w-3" />
-                          <span>
-                            Сбросить покраску стен (
-                            {Object.keys(designConfig.wallPaints ?? {}).length})
-                          </span>
-                        </button>
-                      )}
-                    </section>
-
-                    {/* Section 1: 10 Wall Paint & Plaster Finishes (Split Living/Kitchen vs Bedroom) */}
-                    <section aria-label="Отделка стен">
-                      <div className="mb-1.5 flex items-baseline justify-between gap-2">
-                        <h2 className="text-[10px] font-semibold tracking-wide text-[#b5b3ac] uppercase">
-                          Базовая отделка стен (10)
-                        </h2>
-                        <span className="font-mono-nums text-[10px] text-[#8d9c92]">
-                          {editingWallOption.code}
-                        </span>
-                      </div>
-
-                      {/* Per-Room Wall Zone Switcher */}
-                      <div className="mb-1.5 grid grid-cols-2 border border-white/10 bg-[#141615] p-0.5">
-                        <button
-                          type="button"
-                          onClick={() => onChangeWallZoneTab('main')}
-                          className={`flex items-center justify-center gap-1.5 px-2 py-1 text-[10.5px] font-medium transition-colors ${
-                            wallZoneTab === 'main'
-                              ? 'bg-[#2a312c] text-[#f0efec]'
-                              : 'text-[#9a9890] hover:text-[#dfddd6]'
-                          }`}
-                        >
-                          <span
-                            className="h-2.5 w-2.5 shrink-0 border border-white/25"
-                            style={{ backgroundColor: activeWallOption.swatchHex }}
-                          />
-                          <span className="truncate">Гостиная / Кухня</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onChangeWallZoneTab('bedroom')}
-                          className={`flex items-center justify-center gap-1.5 px-2 py-1 text-[10.5px] font-medium transition-colors ${
-                            wallZoneTab === 'bedroom'
-                              ? 'bg-[#2a312c] text-[#f0efec]'
-                              : 'text-[#9a9890] hover:text-[#dfddd6]'
-                          }`}
-                        >
-                          <span
-                            className="h-2.5 w-2.5 shrink-0 border border-white/25"
-                            style={{ backgroundColor: activeBedroomWallOption.swatchHex }}
-                          />
-                          <span className="truncate">Спальня</span>
-                        </button>
-                      </div>
-
-                      {/* Quick sync option when editing Bedroom walls */}
-                      {wallZoneTab === 'bedroom' && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onUpdateDesign({
-                              bedroomWallFinish:
-                                designConfig.bedroomWallFinish === 'same'
-                                  ? activeBedroomWallOption.id
-                                  : 'same',
-                            })
-                          }
-                          className={`mb-1.5 flex w-full items-center justify-between border px-2 py-1 text-[10px] transition-colors ${
-                            designConfig.bedroomWallFinish === 'same'
-                              ? 'border-[#7a9181]/70 bg-[#1e2621] text-[#d5e3d8]'
-                              : 'border-white/10 bg-[#1a1d1c] text-[#a3a19a] hover:border-white/20 hover:text-[#e5e3dc]'
-                          }`}
-                        >
-                          <span>Как в гостиной ({activeWallOption.shortLabel})</span>
-                          {designConfig.bedroomWallFinish === 'same' && (
-                            <Check className="h-3 w-3 shrink-0 text-[#9cb8a4]" />
                           )}
-                        </button>
-                      )}
-
-                      <div
-                        className="grid grid-cols-2 gap-1"
-                        role="radiogroup"
-                        aria-label={
-                          wallZoneTab === 'main'
-                            ? 'Отделка стен гостиной и кухни'
-                            : 'Отделка стен спальни'
-                        }
-                      >
-                        {WALL_FINISHES.map((opt) => {
-                          const isActive =
-                            wallZoneTab === 'main'
-                              ? designConfig.wallFinish === opt.id
-                              : resolvedBedroomWallId === opt.id;
-                          return (
-                            <button
-                              key={opt.id}
-                              type="button"
-                              role="radio"
-                              aria-checked={isActive}
-                              onClick={() =>
-                                wallZoneTab === 'main'
-                                  ? onUpdateDesign({ wallFinish: opt.id })
-                                  : onUpdateDesign({ bedroomWallFinish: opt.id })
-                              }
-                              className={`flex items-center gap-2 border px-1.5 py-1.5 text-left transition-colors ${
-                                isActive
-                                  ? 'border-[#7a9181] bg-[#222a24]'
-                                  : 'border-white/8 bg-[#1d201f] hover:border-white/20 hover:bg-[#242826]'
-                              }`}
-                            >
-                              {/* Architectural Swatch Preview */}
-                              <div
-                                className="relative h-6 w-6 shrink-0 overflow-hidden border border-white/18"
-                                style={
-                                  opt.finishType === 'limewash' && opt.accentHex
-                                    ? {
-                                        background: `linear-gradient(135deg, ${opt.swatchHex} 0%, ${opt.accentHex} 55%, ${opt.swatchHex} 100%)`,
-                                      }
-                                    : { backgroundColor: opt.swatchHex }
-                                }
-                              >
-                                {opt.finishType === 'accent' && opt.accentHex && (
-                                  <span
-                                    className="absolute inset-y-0 right-0 w-1/2"
-                                    style={{ backgroundColor: opt.accentHex }}
-                                  />
-                                )}
-                                {opt.finishType === 'molding' && (
-                                  <span className="absolute inset-[3px] border border-[#8e887d]/70" />
-                                )}
-                              </div>
-
-                              <div className="min-w-0 flex-1">
-                                <div
-                                  className={`truncate text-[10.5px] leading-tight font-medium ${
-                                    isActive ? 'text-[#f0efec]' : 'text-[#d4d2cb]'
-                                  }`}
-                                >
-                                  {opt.label}
-                                </div>
-                                <div className="font-mono-nums truncate text-[9.5px] text-[#8f8d86]">
-                                  {opt.code}
-                                </div>
-                              </div>
-                            </button>
-                          );
-                        })}
-                      </div>
-
-                      {/* 1-Line Designer Pairing Note */}
-                      <p className="mt-1.5 border-l-2 border-[#7a9181]/60 bg-[#1c201e] px-2 py-1.5 text-[10.5px] leading-snug text-[#c2c0b8]">
-                        {editingWallOption.note}
-                      </p>
-                    </section>
-
-                    {/* Section 2: Stretch Ceiling & Lighting */}
-                    <section aria-label="Натяжной потолок">
-                      <h2 className="mb-1.5 text-[10px] font-semibold tracking-wide text-[#b5b3ac] uppercase">
-                        Натяжной потолок
-                      </h2>
-                      <div
-                        className="grid grid-cols-3 gap-1"
-                        role="radiogroup"
-                        aria-label="Сценарий натяжного потолка"
-                      >
-                        {CEILING_STYLES.map((opt) => {
-                          const isActive = designConfig.ceilingStyle === opt.id;
-                          return (
-                            <button
-                              key={opt.id}
-                              type="button"
-                              role="radio"
-                              aria-checked={isActive}
-                              onClick={() => onUpdateDesign({ ceilingStyle: opt.id })}
-                              className={`flex flex-col border px-1.5 py-1.5 text-left transition-colors ${
-                                isActive
-                                  ? 'border-[#7a9181] bg-[#222a24]'
-                                  : 'border-white/8 bg-[#1d201f] hover:border-white/20 hover:bg-[#242826]'
-                              }`}
-                            >
-                              <span
-                                className={`text-[10.5px] leading-tight font-medium ${
-                                  isActive ? 'text-[#f0efec]' : 'text-[#d4d2cb]'
-                                }`}
-                              >
-                                {opt.label}
-                              </span>
-                              <span className="mt-0.5 text-[9px] leading-tight text-[#8f8d86]">
-                                {opt.subtitle}
-                              </span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </section>
-
-                    {/* Section 3: Floor Finish */}
-                    <section aria-label="Отделка пола">
-                      <h2 className="mb-1.5 text-[10px] font-semibold tracking-wide text-[#b5b3ac] uppercase">
-                        Отделка пола
-                      </h2>
-                      <div
-                        className="flex flex-col gap-1"
-                        role="radiogroup"
-                        aria-label="Покрытие пола"
-                      >
-                        {FLOOR_FINISHES.map((opt, idx) => {
-                          const isActive = floorFinish === opt.id;
-                          const isDisabled = !opt.ready;
-                          return (
-                            <button
-                              key={opt.id}
-                              type="button"
-                              role="radio"
-                              aria-checked={isActive}
-                              disabled={isDisabled}
-                              onClick={() => onChangeFloorFinish(opt.id)}
-                              className={`group flex w-full items-center gap-2.5 border px-2 py-1.5 text-left transition-colors ${
-                                isActive
-                                  ? 'border-[#7a9181] bg-[#222a24]'
-                                  : isDisabled
-                                    ? 'cursor-not-allowed border-white/5 bg-[#1b1d1c]/70 opacity-55'
-                                    : 'border-white/8 bg-[#1d201f] hover:border-white/20 hover:bg-[#242826]'
-                              }`}
-                            >
-                              <div
-                                className="relative h-8 w-8 shrink-0 overflow-hidden border border-white/15"
-                                style={{ backgroundColor: opt.swatchColor }}
-                              >
-                                {opt.swatchSrc ? (
-                                  <>
-                                    <img
-                                      src={opt.swatchSrc}
-                                      alt={opt.label}
-                                      referrerPolicy="no-referrer"
-                                      className="h-full w-full object-cover grayscale-[0.55] contrast-[0.95] brightness-[1.06]"
-                                    />
-                                    <div
-                                      className="pointer-events-none absolute inset-0 opacity-85 mix-blend-color"
-                                      style={{ backgroundColor: opt.swatchColor }}
-                                    />
-                                  </>
-                                ) : (
-                                  <div className="font-mono-nums flex h-full w-full items-center justify-center text-[10px] text-white/50">
-                                    {idx < 2 ? `${idx + 1}` : '0'}
-                                  </div>
-                                )}
-                              </div>
-
-                              <div className="min-w-0 flex-1">
-                                <div
-                                  className={`truncate text-[11px] leading-tight font-medium ${
-                                    isActive ? 'text-[#f0efec]' : 'text-[#d4d2cb]'
-                                  }`}
-                                >
-                                  {opt.label}
-                                </div>
-                                <div className="mt-0.5 truncate text-[9.5px] leading-tight text-[#96948d]">
-                                  {opt.subtitle}
-                                </div>
-                              </div>
-
-                              {isActive && (
-                                <Check className="h-3.5 w-3.5 shrink-0 text-[#9cb8a4]" />
-                              )}
-                            </button>
-                          );
-                        })}
+                        </div>
                       </div>
                     </section>
                   </div>
@@ -1589,215 +2063,6 @@ export function ControlDock({
                       </button>
                     </div>
 
-                    {/* TV Zone */}
-                    <section aria-label="ТВ-зона">
-                      <h2 className="mb-1 text-[10px] font-semibold tracking-wide text-[#b5b3ac] uppercase">
-                        ТВ-зона и консоль (Гостиная)
-                      </h2>
-                      <div className="grid grid-cols-2 gap-1">
-                        {TV_ZONE_STYLES.map((opt) => {
-                          const isActive = designConfig.tvZone === opt.id;
-                          return (
-                            <button
-                              key={opt.id}
-                              type="button"
-                              onClick={() => onUpdateDesign({ tvZone: opt.id })}
-                              className={`flex items-center gap-2 border px-2 py-1.5 text-left transition-colors ${
-                                isActive
-                                  ? 'border-[#7a9181] bg-[#222a24]'
-                                  : 'border-white/8 bg-[#1d201f] hover:border-white/20 hover:bg-[#242826]'
-                              }`}
-                            >
-                              <span
-                                className="h-3.5 w-3.5 shrink-0 border border-white/20"
-                                style={{ backgroundColor: opt.swatchHex }}
-                              />
-                              <span
-                                className={`truncate text-[10.5px] font-medium ${
-                                  isActive ? 'text-[#f0efec]' : 'text-[#d4d2cb]'
-                                }`}
-                              >
-                                {opt.label}
-                              </span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </section>
-
-                    {/* Sofa & Rug */}
-                    <section aria-label="Диван и ковёр">
-                      <h2 className="mb-1 text-[10px] font-semibold tracking-wide text-[#b5b3ac] uppercase">
-                        Диван 306×172 и столик
-                      </h2>
-                      <div className="grid grid-cols-2 gap-1">
-                        {SOFA_STYLES.map((opt) => {
-                          const isActive = designConfig.sofa === opt.id;
-                          return (
-                            <button
-                              key={opt.id}
-                              type="button"
-                              onClick={() => onUpdateDesign({ sofa: opt.id })}
-                              className={`flex items-center gap-2 border px-2 py-1.5 text-left transition-colors ${
-                                isActive
-                                  ? 'border-[#7a9181] bg-[#222a24]'
-                                  : 'border-white/8 bg-[#1d201f] hover:border-white/20 hover:bg-[#242826]'
-                              }`}
-                            >
-                              <span
-                                className="h-3.5 w-3.5 shrink-0 border border-white/20"
-                                style={{ backgroundColor: opt.swatchHex }}
-                              />
-                              <span
-                                className={`truncate text-[10.5px] font-medium ${
-                                  isActive ? 'text-[#f0efec]' : 'text-[#d4d2cb]'
-                                }`}
-                              >
-                                {opt.label}
-                              </span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </section>
-
-                    {/* Kitchen & Dining */}
-                    <section aria-label="Кухня и обеденная зона">
-                      <h2 className="mb-1 text-[10px] font-semibold tracking-wide text-[#b5b3ac] uppercase">
-                        Кухня и круглый стол Ø86
-                      </h2>
-                      <div className="grid grid-cols-2 gap-1">
-                        {KITCHEN_STYLES.map((opt) => {
-                          const isActive = designConfig.kitchen === opt.id;
-                          return (
-                            <button
-                              key={opt.id}
-                              type="button"
-                              onClick={() => onUpdateDesign({ kitchen: opt.id })}
-                              className={`flex items-center gap-2 border px-2 py-1.5 text-left transition-colors ${
-                                isActive
-                                  ? 'border-[#7a9181] bg-[#222a24]'
-                                  : 'border-white/8 bg-[#1d201f] hover:border-white/20 hover:bg-[#242826]'
-                              }`}
-                            >
-                              <span
-                                className="h-3.5 w-3.5 shrink-0 border border-white/20"
-                                style={{ backgroundColor: opt.swatchHex }}
-                              />
-                              <span
-                                className={`truncate text-[10.5px] font-medium ${
-                                  isActive ? 'text-[#f0efec]' : 'text-[#d4d2cb]'
-                                }`}
-                              >
-                                {opt.label}
-                              </span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </section>
-
-                    {/* Bedroom & Walk-in Closet */}
-                    <section aria-label="Спальня и гардеробная">
-                      <h2 className="mb-1 text-[10px] font-semibold tracking-wide text-[#b5b3ac] uppercase">
-                        Спальня 160×205, стол и гардероб
-                      </h2>
-                      <div className="grid grid-cols-2 gap-1">
-                        {BEDROOM_STYLES.map((opt) => {
-                          const isActive = designConfig.bedroom === opt.id;
-                          return (
-                            <button
-                              key={opt.id}
-                              type="button"
-                              onClick={() => onUpdateDesign({ bedroom: opt.id })}
-                              className={`flex items-center gap-2 border px-2 py-1.5 text-left transition-colors ${
-                                isActive
-                                  ? 'border-[#7a9181] bg-[#222a24]'
-                                  : 'border-white/8 bg-[#1d201f] hover:border-white/20 hover:bg-[#242826]'
-                              }`}
-                            >
-                              <span
-                                className="h-3.5 w-3.5 shrink-0 border border-white/20"
-                                style={{ backgroundColor: opt.swatchHex }}
-                              />
-                              <span
-                                className={`truncate text-[10.5px] font-medium ${
-                                  isActive ? 'text-[#f0efec]' : 'text-[#d4d2cb]'
-                                }`}
-                              >
-                                {opt.label}
-                              </span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </section>
-
-                    {/* Entry Vestibule & Floor-to-Ceiling Curtains Toggles */}
-                    <section aria-label="Дополнительные элементы" className="flex flex-col gap-1">
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={designConfig.entryFurniture}
-                        onClick={() =>
-                          onUpdateDesign({ entryFurniture: !designConfig.entryFurniture })
-                        }
-                        className={`flex items-center justify-between gap-2 border px-2.5 py-2 text-left transition-colors ${
-                          designConfig.entryFurniture
-                            ? 'border-[#7a9181] bg-[#222a24]'
-                            : 'border-white/8 bg-[#1d201f] hover:border-white/20'
-                        }`}
-                      >
-                        <div>
-                          <div className="text-[11px] font-medium text-[#e9e7e0]">
-                            Прихожая (шкаф, зеркало, пуф)
-                          </div>
-                          <div className="text-[9.5px] text-[#96948d]">
-                            Шкаф 60 см, консоль 70 см и зеркало с подсветкой
-                          </div>
-                        </div>
-                        <span
-                          className={`flex h-4 w-4 shrink-0 items-center justify-center border ${
-                            designConfig.entryFurniture
-                              ? 'border-[#7a9181] bg-[#7a9181] text-[#111412]'
-                              : 'border-white/25 bg-transparent'
-                          }`}
-                        >
-                          {designConfig.entryFurniture && <Check className="h-3 w-3" />}
-                        </span>
-                      </button>
-
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={designConfig.curtains}
-                        onClick={() => onUpdateDesign({ curtains: !designConfig.curtains })}
-                        className={`flex items-center justify-between gap-2 border px-2.5 py-2 text-left transition-colors ${
-                          designConfig.curtains
-                            ? 'border-[#7a9181] bg-[#222a24]'
-                            : 'border-white/8 bg-[#1d201f] hover:border-white/20'
-                        }`}
-                      >
-                        <div>
-                          <div className="text-[11px] font-medium text-[#e9e7e0]">
-                            Шторы и тюль в пол
-                          </div>
-                          <div className="text-[9.5px] text-[#96948d]">
-                            Скрытый карниз натяжного потолка (гостиная, спальня, кухня)
-                          </div>
-                        </div>
-                        <span
-                          className={`flex h-4 w-4 shrink-0 items-center justify-center border ${
-                            designConfig.curtains
-                              ? 'border-[#7a9181] bg-[#7a9181] text-[#111412]'
-                              : 'border-white/25 bg-transparent'
-                          }`}
-                        >
-                          {designConfig.curtains && <Check className="h-3 w-3" />}
-                        </span>
-                      </button>
-                    </section>
-
                     {/* Custom Catalog & Sync Launcher */}
                     <section aria-label="Свой каталог предметов">
                       <button
@@ -1814,19 +2079,362 @@ export function ControlDock({
                             Фото + размеры → GLB (сервер) или Gemini
                           </div>
                         </div>
-                        <div className="flex shrink-0 items-center gap-1">
-                          {customPendingCount > 0 && (
-                            <span className="font-mono-nums border border-[#c4a163]/50 bg-[#2d2619] px-1.5 py-0.5 text-[9.5px] font-semibold text-[#ecd099]">
-                              +{customPendingCount}
-                            </span>
-                          )}
-                          {customSyncedCount > 0 && (
-                            <span className="font-mono-nums border border-[#7a9181]/45 bg-[#223227] px-1.5 py-0.5 text-[9.5px] font-semibold text-[#b3d4bd]">
-                              {customSyncedCount}
-                            </span>
+                        {(customPendingCount > 0 || customSyncedCount > 0) && (
+                          <div className="font-mono-nums flex shrink-0 items-center gap-1.5 text-[10px]">
+                            {customPendingCount > 0 && (
+                              <span className="text-[#ecd099]">+{customPendingCount}</span>
+                            )}
+                            {customSyncedCount > 0 && (
+                              <span className="text-[#b3d4bd]">{customSyncedCount}</span>
+                            )}
+                          </div>
+                        )}
+                      </button>
+                    </section>
+
+                    {/* Collapsible Room Furniture Accordions (Шторки по комнатам) */}
+                    <section aria-label="Комплекты по комнатам" className="flex flex-col gap-1.5">
+                      <div className="px-0.5 text-[10.5px] font-medium text-[#9c9a93]">
+                        Комплекты по комнатам
+                      </div>
+
+                      <div className="divide-y divide-white/8 border border-white/10 bg-[#181b1a]">
+                        {/* Room 1: Living Room (TV Zone + Sofa) */}
+                        <div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setOpenFurnitureZone((cur) => (cur === 'living' ? null : 'living'))
+                            }
+                            aria-expanded={openFurnitureZone === 'living'}
+                            className="flex w-full items-center justify-between gap-2 px-2.5 py-2 text-left transition-colors hover:bg-white/[0.03]"
+                          >
+                            <div className="flex min-w-0 items-center gap-2">
+                              <span className="flex h-5 w-5 shrink-0 overflow-hidden border border-white/20">
+                                <span
+                                  className="h-full flex-1"
+                                  style={{ backgroundColor: activeTvOption.swatchHex }}
+                                />
+                                <span
+                                  className="h-full flex-1"
+                                  style={{ backgroundColor: activeSofaOption.swatchHex }}
+                                />
+                              </span>
+                              <div className="min-w-0">
+                                <div className="text-[11px] leading-tight font-medium text-[#eceae3]">
+                                  Гостиная · ТВ и диван
+                                </div>
+                                <div className="truncate text-[9.5px] leading-tight text-[#8f9992]">
+                                  {livingSummary}
+                                </div>
+                              </div>
+                            </div>
+                            {openFurnitureZone === 'living' ? (
+                              <ChevronUp className="h-3.5 w-3.5 shrink-0 text-[#9cb8a4]" />
+                            ) : (
+                              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#8f9490]" />
+                            )}
+                          </button>
+
+                          {openFurnitureZone === 'living' && (
+                            <div className="flex flex-col gap-2.5 border-t border-white/8 bg-[#141715] p-2">
+                              <div>
+                                <div className="mb-1 text-[10px] font-medium text-[#9e9c95]">
+                                  ТВ-зона и консоль
+                                </div>
+                                <div className="grid grid-cols-2 gap-1">
+                                  {TV_ZONE_STYLES.map((opt) => {
+                                    const isActive = designConfig.tvZone === opt.id;
+                                    return (
+                                      <button
+                                        key={opt.id}
+                                        type="button"
+                                        onClick={() => onUpdateDesign({ tvZone: opt.id })}
+                                        className={`flex items-center gap-2 border px-2 py-1.5 text-left transition-colors ${
+                                          isActive
+                                            ? 'border-[#7a9181] bg-[#222a24]'
+                                            : 'border-white/8 bg-[#1d201f] hover:border-white/20 hover:bg-[#242826]'
+                                        }`}
+                                      >
+                                        <span
+                                          className="h-3.5 w-3.5 shrink-0 border border-white/20"
+                                          style={{ backgroundColor: opt.swatchHex }}
+                                        />
+                                        <span
+                                          className={`truncate text-[10.5px] font-medium ${
+                                            isActive ? 'text-[#f0efec]' : 'text-[#d4d2cb]'
+                                          }`}
+                                        >
+                                          {opt.label}
+                                        </span>
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+
+                              <div>
+                                <div className="mb-1 text-[10px] font-medium text-[#9e9c95]">
+                                  Диван 306×172 и столик
+                                </div>
+                                <div className="grid grid-cols-2 gap-1">
+                                  {SOFA_STYLES.map((opt) => {
+                                    const isActive = designConfig.sofa === opt.id;
+                                    return (
+                                      <button
+                                        key={opt.id}
+                                        type="button"
+                                        onClick={() => onUpdateDesign({ sofa: opt.id })}
+                                        className={`flex items-center gap-2 border px-2 py-1.5 text-left transition-colors ${
+                                          isActive
+                                            ? 'border-[#7a9181] bg-[#222a24]'
+                                            : 'border-white/8 bg-[#1d201f] hover:border-white/20 hover:bg-[#242826]'
+                                        }`}
+                                      >
+                                        <span
+                                          className="h-3.5 w-3.5 shrink-0 border border-white/20"
+                                          style={{ backgroundColor: opt.swatchHex }}
+                                        />
+                                        <span
+                                          className={`truncate text-[10.5px] font-medium ${
+                                            isActive ? 'text-[#f0efec]' : 'text-[#d4d2cb]'
+                                          }`}
+                                        >
+                                          {opt.label}
+                                        </span>
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            </div>
                           )}
                         </div>
-                      </button>
+
+                        {/* Room 2: Kitchen & Dining */}
+                        <div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setOpenFurnitureZone((cur) => (cur === 'kitchen' ? null : 'kitchen'))
+                            }
+                            aria-expanded={openFurnitureZone === 'kitchen'}
+                            className="flex w-full items-center justify-between gap-2 px-2.5 py-2 text-left transition-colors hover:bg-white/[0.03]"
+                          >
+                            <div className="flex min-w-0 items-center gap-2">
+                              <span
+                                className="h-5 w-5 shrink-0 border border-white/20"
+                                style={{ backgroundColor: activeKitchenOption.swatchHex }}
+                              />
+                              <div className="min-w-0">
+                                <div className="text-[11px] leading-tight font-medium text-[#eceae3]">
+                                  Кухня и стол Ø86
+                                </div>
+                                <div className="truncate text-[9.5px] leading-tight text-[#8f9992]">
+                                  {designConfig.kitchen === 'none'
+                                    ? 'Не выбрано'
+                                    : activeKitchenOption.label}
+                                </div>
+                              </div>
+                            </div>
+                            {openFurnitureZone === 'kitchen' ? (
+                              <ChevronUp className="h-3.5 w-3.5 shrink-0 text-[#9cb8a4]" />
+                            ) : (
+                              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#8f9490]" />
+                            )}
+                          </button>
+
+                          {openFurnitureZone === 'kitchen' && (
+                            <div className="grid grid-cols-2 gap-1 border-t border-white/8 bg-[#141715] p-2">
+                              {KITCHEN_STYLES.map((opt) => {
+                                const isActive = designConfig.kitchen === opt.id;
+                                return (
+                                  <button
+                                    key={opt.id}
+                                    type="button"
+                                    onClick={() => onUpdateDesign({ kitchen: opt.id })}
+                                    className={`flex items-center gap-2 border px-2 py-1.5 text-left transition-colors ${
+                                      isActive
+                                        ? 'border-[#7a9181] bg-[#222a24]'
+                                        : 'border-white/8 bg-[#1d201f] hover:border-white/20 hover:bg-[#242826]'
+                                    }`}
+                                  >
+                                    <span
+                                      className="h-3.5 w-3.5 shrink-0 border border-white/20"
+                                      style={{ backgroundColor: opt.swatchHex }}
+                                    />
+                                    <span
+                                      className={`truncate text-[10.5px] font-medium ${
+                                        isActive ? 'text-[#f0efec]' : 'text-[#d4d2cb]'
+                                      }`}
+                                    >
+                                      {opt.label}
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Room 3: Bedroom & Walk-in Closet */}
+                        <div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setOpenFurnitureZone((cur) => (cur === 'bedroom' ? null : 'bedroom'))
+                            }
+                            aria-expanded={openFurnitureZone === 'bedroom'}
+                            className="flex w-full items-center justify-between gap-2 px-2.5 py-2 text-left transition-colors hover:bg-white/[0.03]"
+                          >
+                            <div className="flex min-w-0 items-center gap-2">
+                              <span
+                                className="h-5 w-5 shrink-0 border border-white/20"
+                                style={{ backgroundColor: activeBedroomOption.swatchHex }}
+                              />
+                              <div className="min-w-0">
+                                <div className="text-[11px] leading-tight font-medium text-[#eceae3]">
+                                  Спальня и гардеробная
+                                </div>
+                                <div className="truncate text-[9.5px] leading-tight text-[#8f9992]">
+                                  {designConfig.bedroom === 'none'
+                                    ? 'Не выбрано'
+                                    : activeBedroomOption.label}
+                                </div>
+                              </div>
+                            </div>
+                            {openFurnitureZone === 'bedroom' ? (
+                              <ChevronUp className="h-3.5 w-3.5 shrink-0 text-[#9cb8a4]" />
+                            ) : (
+                              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#8f9490]" />
+                            )}
+                          </button>
+
+                          {openFurnitureZone === 'bedroom' && (
+                            <div className="grid grid-cols-2 gap-1 border-t border-white/8 bg-[#141715] p-2">
+                              {BEDROOM_STYLES.map((opt) => {
+                                const isActive = designConfig.bedroom === opt.id;
+                                return (
+                                  <button
+                                    key={opt.id}
+                                    type="button"
+                                    onClick={() => onUpdateDesign({ bedroom: opt.id })}
+                                    className={`flex items-center gap-2 border px-2 py-1.5 text-left transition-colors ${
+                                      isActive
+                                        ? 'border-[#7a9181] bg-[#222a24]'
+                                        : 'border-white/8 bg-[#1d201f] hover:border-white/20 hover:bg-[#242826]'
+                                    }`}
+                                  >
+                                    <span
+                                      className="h-3.5 w-3.5 shrink-0 border border-white/20"
+                                      style={{ backgroundColor: opt.swatchHex }}
+                                    />
+                                    <span
+                                      className={`truncate text-[10.5px] font-medium ${
+                                        isActive ? 'text-[#f0efec]' : 'text-[#d4d2cb]'
+                                      }`}
+                                    >
+                                      {opt.label}
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Room 4: Entry & Floor-to-Ceiling Curtains */}
+                        <div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setOpenFurnitureZone((cur) => (cur === 'extras' ? null : 'extras'))
+                            }
+                            aria-expanded={openFurnitureZone === 'extras'}
+                            className="flex w-full items-center justify-between gap-2 px-2.5 py-2 text-left transition-colors hover:bg-white/[0.03]"
+                          >
+                            <div className="min-w-0">
+                              <div className="text-[11px] leading-tight font-medium text-[#eceae3]">
+                                Прихожая и шторы
+                              </div>
+                              <div className="truncate text-[9.5px] leading-tight text-[#8f9992]">
+                                {extrasSummary}
+                              </div>
+                            </div>
+                            {openFurnitureZone === 'extras' ? (
+                              <ChevronUp className="h-3.5 w-3.5 shrink-0 text-[#9cb8a4]" />
+                            ) : (
+                              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#8f9490]" />
+                            )}
+                          </button>
+
+                          {openFurnitureZone === 'extras' && (
+                            <div className="flex flex-col gap-1 border-t border-white/8 bg-[#141715] p-2">
+                              <button
+                                type="button"
+                                role="switch"
+                                aria-checked={designConfig.entryFurniture}
+                                onClick={() =>
+                                  onUpdateDesign({ entryFurniture: !designConfig.entryFurniture })
+                                }
+                                className={`flex items-center justify-between gap-2 border px-2.5 py-2 text-left transition-colors ${
+                                  designConfig.entryFurniture
+                                    ? 'border-[#7a9181] bg-[#222a24]'
+                                    : 'border-white/8 bg-[#1d201f] hover:border-white/20'
+                                }`}
+                              >
+                                <div>
+                                  <div className="text-[11px] font-medium text-[#e9e7e0]">
+                                    Прихожая (шкаф, зеркало, пуф)
+                                  </div>
+                                  <div className="text-[9.5px] text-[#96948d]">
+                                    Шкаф 60 см, консоль 70 см и зеркало с подсветкой
+                                  </div>
+                                </div>
+                                <span
+                                  className={`flex h-4 w-4 shrink-0 items-center justify-center border ${
+                                    designConfig.entryFurniture
+                                      ? 'border-[#7a9181] bg-[#7a9181] text-[#111412]'
+                                      : 'border-white/25 bg-transparent'
+                                  }`}
+                                >
+                                  {designConfig.entryFurniture && <Check className="h-3 w-3" />}
+                                </span>
+                              </button>
+
+                              <button
+                                type="button"
+                                role="switch"
+                                aria-checked={designConfig.curtains}
+                                onClick={() => onUpdateDesign({ curtains: !designConfig.curtains })}
+                                className={`flex items-center justify-between gap-2 border px-2.5 py-2 text-left transition-colors ${
+                                  designConfig.curtains
+                                    ? 'border-[#7a9181] bg-[#222a24]'
+                                    : 'border-white/8 bg-[#1d201f] hover:border-white/20'
+                                }`}
+                              >
+                                <div>
+                                  <div className="text-[11px] font-medium text-[#e9e7e0]">
+                                    Шторы и тюль в пол
+                                  </div>
+                                  <div className="text-[9.5px] text-[#96948d]">
+                                    Скрытый карниз натяжного потолка
+                                  </div>
+                                </div>
+                                <span
+                                  className={`flex h-4 w-4 shrink-0 items-center justify-center border ${
+                                    designConfig.curtains
+                                      ? 'border-[#7a9181] bg-[#7a9181] text-[#111412]'
+                                      : 'border-white/25 bg-transparent'
+                                  }`}
+                                >
+                                  {designConfig.curtains && <Check className="h-3 w-3" />}
+                                </span>
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      </div>
                     </section>
 
                     {/* All Editable Objects Grouped by Type with Inline Mini-Photo Replacement */}

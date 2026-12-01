@@ -6,6 +6,7 @@ import {
   Check,
   Move,
   PaintRoller,
+  Plug,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -70,6 +71,28 @@ import {
   WallPaintSpec,
   WallPaintTextureId,
 } from '../scene/wallPaintSystem';
+import {
+  createElectricalItemId,
+  ELECTRICAL_CATALOG_MAP,
+  ELECTRICAL_COLORS,
+  ElectricalKind,
+  ElectricalOrientation,
+  ElectricalRulerInfo,
+  ElectricalWallPlacementHit,
+  normalizeElectricalColor,
+  PlacedElectricalItem,
+  resolveElectricalOrientation,
+  supportsVerticalOrientation,
+} from '../scene/electricalSystem';
+
+export interface ElectricalDragSession {
+  kind: ElectricalKind;
+  color: string;
+  orientation?: ElectricalOrientation;
+  startX: number;
+  startY: number;
+  repositionItemId?: string;
+}
 
 interface ActivePaintedWallState {
   wallId: string;
@@ -143,6 +166,19 @@ interface BathroomViewportProps {
   paintToolColor: string;
   onSetWallPaint: (wallId: string, spec: WallPaintSpec | null) => void;
   onExitPaintTool: () => void;
+  electricalDragSession: ElectricalDragSession | null;
+  electricalPlaceKind: ElectricalKind | null;
+  electricalDefaultColor: string;
+  electricalOrientation: ElectricalOrientation;
+  onChangeElectricalOrientation: (orientation: ElectricalOrientation) => void;
+  onEndElectricalDrag: (fallbackClickKind: ElectricalKind | null) => void;
+  onCancelElectricalPlace: () => void;
+  onAddElectricalItem: (item: PlacedElectricalItem) => void;
+  onUpdateElectricalItem: (
+    id: string,
+    patch: Partial<Omit<PlacedElectricalItem, 'id'>>
+  ) => void;
+  onDeleteElectricalItem: (id: string) => void;
 }
 
 // Module-scope reusable math helpers (zero GC inside render loop)
@@ -278,10 +314,21 @@ export function BathroomViewport({
   paintToolColor,
   onSetWallPaint,
   onExitPaintTool,
+  electricalDragSession,
+  electricalPlaceKind,
+  electricalDefaultColor,
+  electricalOrientation,
+  onChangeElectricalOrientation,
+  onEndElectricalDrag,
+  onCancelElectricalPlace,
+  onAddElectricalItem,
+  onUpdateElectricalItem,
+  onDeleteElectricalItem,
 }: BathroomViewportProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const paintOverlayRef = useRef<HTMLDivElement | null>(null);
+  const electricalOverlayRef = useRef<HTMLDivElement | null>(null);
   const fpsTextRef = useRef<HTMLSpanElement | null>(null);
   const [webglError, setWebglError] = useState(false);
   const [activePaintedWall, setActivePaintedWall] = useState<ActivePaintedWallState | null>(null);
@@ -290,6 +337,20 @@ export function BathroomViewport({
     roomName: string;
     wallName: string;
     blockedReason?: string;
+  } | null>(null);
+
+  // Electrical sockets & switches selection, repositioning & live ruler HUD
+  const [selectedElectricalId, setSelectedElectricalId] = useState<string | null>(null);
+  const [repositionElectricalSession, setRepositionElectricalSession] =
+    useState<ElectricalDragSession | null>(null);
+  const [activeElectricalRuler, setActiveElectricalRuler] =
+    useState<ElectricalRulerInfo | null>(null);
+  const [electricalDragChip, setElectricalDragChip] = useState<{
+    x: number;
+    y: number;
+    onWall: boolean;
+    label: string;
+    color: string;
   } | null>(null);
 
   // Double-click selected object state, move mode & replace picker
@@ -306,6 +367,8 @@ export function BathroomViewport({
 
   // Mutable refs so React state updates never recreate the WebGL context
   const controllerRef = useRef<BathroomSceneController | null>(null);
+  const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
+  const domElRef = useRef<HTMLCanvasElement | null>(null);
   const viewModeRef = useRef<ViewMode>(viewMode);
   const dimensionModeRef = useRef<DimensionMode>(dimensionMode);
   const activePresetRef = useRef<string>(activePreset);
@@ -359,6 +422,17 @@ export function BathroomViewport({
   const designConfigRef = useRef<DesignConfig>(designConfig);
   const activePaintedWallRef = useRef<ActivePaintedWallState | null>(null);
   const hoveredPaintWallIdRef = useRef<string | null>(null);
+  const electricalDragActiveRef = useRef<boolean>(false);
+  const electricalPlaceKindRef = useRef<ElectricalKind | null>(electricalPlaceKind);
+  const electricalDefaultColorRef = useRef<string>(electricalDefaultColor);
+  const electricalOrientationRef = useRef<ElectricalOrientation>(electricalOrientation);
+  const selectedElectricalIdRef = useRef<string | null>(null);
+  const onChangeElectricalOrientationRef = useRef(onChangeElectricalOrientation);
+  const onEndElectricalDragRef = useRef(onEndElectricalDrag);
+  const onCancelElectricalPlaceRef = useRef(onCancelElectricalPlace);
+  const onAddElectricalItemRef = useRef(onAddElectricalItem);
+  const onUpdateElectricalItemRef = useRef(onUpdateElectricalItem);
+  const onDeleteElectricalItemRef = useRef(onDeleteElectricalItem);
 
   const transitionRef = useRef<{
     active: boolean;
@@ -429,15 +503,80 @@ export function BathroomViewport({
   }, [designConfig]);
 
   useEffect(() => {
-    paintToolActiveRef.current = paintToolActive;
-    if (paintToolActive) {
-      // Deselect furniture so painting walls has clean focus
+    onEndElectricalDragRef.current = onEndElectricalDrag;
+  }, [onEndElectricalDrag]);
+
+  useEffect(() => {
+    onCancelElectricalPlaceRef.current = onCancelElectricalPlace;
+  }, [onCancelElectricalPlace]);
+
+  useEffect(() => {
+    onAddElectricalItemRef.current = onAddElectricalItem;
+  }, [onAddElectricalItem]);
+
+  useEffect(() => {
+    onUpdateElectricalItemRef.current = onUpdateElectricalItem;
+  }, [onUpdateElectricalItem]);
+
+  useEffect(() => {
+    onDeleteElectricalItemRef.current = onDeleteElectricalItem;
+  }, [onDeleteElectricalItem]);
+
+  useEffect(() => {
+    electricalDefaultColorRef.current = electricalDefaultColor;
+  }, [electricalDefaultColor]);
+
+  useEffect(() => {
+    electricalOrientationRef.current = electricalOrientation;
+  }, [electricalOrientation]);
+
+  useEffect(() => {
+    onChangeElectricalOrientationRef.current = onChangeElectricalOrientation;
+  }, [onChangeElectricalOrientation]);
+
+  useEffect(() => {
+    electricalPlaceKindRef.current = electricalPlaceKind;
+    if (electricalPlaceKind) {
       selectedIdRef.current = null;
       moveModeRef.current = false;
       setSelectedObj(null);
       setMoveMode(false);
       setReplaceOpen(false);
       syncSelectionHighlightRef.current?.();
+      selectedElectricalIdRef.current = null;
+      setSelectedElectricalId(null);
+      controllerRef.current?.electrical.setSelectedItemId(null);
+      controllerRef.current?.wallHover.clearHover();
+    } else if (!electricalDragActiveRef.current) {
+      controllerRef.current?.electrical.setPreview(null, null);
+      if (selectedElectricalIdRef.current) {
+        const ruler =
+          controllerRef.current?.electrical.showRulerForItem(selectedElectricalIdRef.current) ??
+          null;
+        setActiveElectricalRuler(ruler);
+      } else {
+        setActiveElectricalRuler(null);
+      }
+    }
+    requestRenderRef.current?.();
+  }, [electricalPlaceKind]);
+
+  useEffect(() => {
+    paintToolActiveRef.current = paintToolActive;
+    if (paintToolActive) {
+      // Deselect furniture & electrical fixtures so painting walls has clean focus
+      selectedIdRef.current = null;
+      moveModeRef.current = false;
+      setSelectedObj(null);
+      setMoveMode(false);
+      setReplaceOpen(false);
+      syncSelectionHighlightRef.current?.();
+      selectedElectricalIdRef.current = null;
+      setSelectedElectricalId(null);
+      controllerRef.current?.electrical.setSelectedItemId(null);
+      controllerRef.current?.electrical.setPreview(null, null);
+      controllerRef.current?.electrical.showRulerForItem(null);
+      setActiveElectricalRuler(null);
       controllerRef.current?.wallHover.clearHover();
     } else {
       activePaintedWallRef.current = null;
@@ -448,6 +587,235 @@ export function BathroomViewport({
     }
     requestRenderRef.current?.();
   }, [paintToolActive]);
+
+  // Sync selected electrical fixture 3D highlight & live center-to-edge ruler
+  useEffect(() => {
+    selectedElectricalIdRef.current = selectedElectricalId;
+    const ctrl = controllerRef.current;
+    if (!ctrl) return;
+    if (selectedElectricalId) {
+      selectedIdRef.current = null;
+      moveModeRef.current = false;
+      setSelectedObj(null);
+      setMoveMode(false);
+      setReplaceOpen(false);
+      syncSelectionHighlightRef.current?.();
+      ctrl.electrical.setSelectedItemId(selectedElectricalId);
+      if (!electricalDragActiveRef.current) {
+        const ruler = ctrl.electrical.showRulerForItem(selectedElectricalId);
+        setActiveElectricalRuler(ruler);
+      }
+    } else {
+      ctrl.electrical.setSelectedItemId(null);
+      if (!electricalDragActiveRef.current && !electricalPlaceKindRef.current) {
+        ctrl.electrical.showRulerForItem(null);
+        setActiveElectricalRuler(null);
+      }
+    }
+    requestRenderRef.current?.();
+    const raf = requestAnimationFrame(() => requestRenderRef.current?.());
+    return () => cancelAnimationFrame(raf);
+  }, [selectedElectricalId]);
+
+  // Drag-to-wall session (both new fixtures from ControlDock and repositioning existing ones)
+  const activeElectricalDrag = repositionElectricalSession ?? electricalDragSession;
+  useEffect(() => {
+    electricalDragActiveRef.current = Boolean(activeElectricalDrag);
+    if (!activeElectricalDrag) {
+      setElectricalDragChip(null);
+      return;
+    }
+
+    const ctrl = controllerRef.current;
+    const cam = cameraRef.current;
+    const canvas = domElRef.current;
+    if (!ctrl || !cam || !canvas) return;
+
+    const meta = ELECTRICAL_CATALOG_MAP[activeElectricalDrag.kind];
+    const canRotate = supportsVerticalOrientation(activeElectricalDrag.kind);
+    let dragOrientation: ElectricalOrientation = resolveElectricalOrientation(
+      activeElectricalDrag.kind,
+      activeElectricalDrag.orientation
+    );
+    const dragNdc = new THREE.Vector2();
+    let maxTravel = 0;
+    let lastClientX = activeElectricalDrag.startX;
+    let lastClientY = activeElectricalDrag.startY;
+    let lastSnapHeights = true;
+    let lastHit: ElectricalWallPlacementHit | null = null;
+    let finished = false;
+
+    ctrl.wallHover.clearHover();
+
+    const updateAtPointer = (clientX: number, clientY: number, snapHeights: boolean) => {
+      lastClientX = clientX;
+      lastClientY = clientY;
+      lastSnapHeights = snapHeights;
+      const dist = Math.hypot(
+        clientX - activeElectricalDrag.startX,
+        clientY - activeElectricalDrag.startY
+      );
+      if (dist > maxTravel) maxTravel = dist;
+
+      const rect = canvas.getBoundingClientRect();
+      const insideCanvas =
+        rect.width > 0 &&
+        rect.height > 0 &&
+        clientX >= rect.left &&
+        clientX <= rect.right &&
+        clientY >= rect.top &&
+        clientY <= rect.bottom;
+
+      if (insideCanvas) {
+        dragNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+        dragNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+        const hit = ctrl.electrical.pickWallPlacementFromNdc(
+          dragNdc,
+          cam,
+          activeElectricalDrag.kind,
+          ctrl.scene,
+          snapHeights,
+          dragOrientation
+        );
+        if (hit) {
+          lastHit = hit;
+          ctrl.electrical.setPreview(
+            {
+              kind: activeElectricalDrag.kind,
+              color: activeElectricalDrag.color,
+              wallId: hit.wallId,
+              u: hit.u,
+              y: hit.y,
+              orientation: dragOrientation,
+            },
+            activeElectricalDrag.repositionItemId ?? null
+          );
+          ctrl.electrical.updateRulerScales(cam);
+          setActiveElectricalRuler(hit.ruler);
+          setElectricalDragChip({
+            x: clientX,
+            y: clientY,
+            onWall: true,
+            label: meta.shortLabel,
+            color: activeElectricalDrag.color,
+          });
+          requestRenderRef.current?.();
+          return;
+        }
+      }
+
+      lastHit = null;
+      ctrl.electrical.setPreview(null, activeElectricalDrag.repositionItemId ?? null);
+      setActiveElectricalRuler(null);
+      setElectricalDragChip({
+        x: clientX,
+        y: clientY,
+        onWall: false,
+        label: meta.shortLabel,
+        color: activeElectricalDrag.color,
+      });
+      requestRenderRef.current?.();
+    };
+
+    // Initialize chip immediately (if repositioning, preview starts at pointer too)
+    if (activeElectricalDrag.repositionItemId) {
+      updateAtPointer(activeElectricalDrag.startX, activeElectricalDrag.startY, true);
+    } else {
+      setElectricalDragChip({
+        x: activeElectricalDrag.startX,
+        y: activeElectricalDrag.startY,
+        onWall: false,
+        label: meta.shortLabel,
+        color: activeElectricalDrag.color,
+      });
+    }
+
+    const onMove = (e: PointerEvent) => {
+      updateAtPointer(e.clientX, e.clientY, !e.altKey);
+    };
+
+    const finishDrag = (commit: boolean) => {
+      if (finished) return;
+      finished = true;
+      electricalDragActiveRef.current = false;
+      ctrl.electrical.setPreview(null, null);
+      setElectricalDragChip(null);
+
+      if (activeElectricalDrag.repositionItemId) {
+        const itemId = activeElectricalDrag.repositionItemId;
+        if (commit && lastHit) {
+          onUpdateElectricalItemRef.current(itemId, {
+            wallId: lastHit.wallId,
+            u: Number(lastHit.u.toFixed(4)),
+            y: Number(lastHit.y.toFixed(4)),
+            ...(canRotate ? { orientation: dragOrientation } : {}),
+          });
+        }
+        setRepositionElectricalSession(null);
+        requestAnimationFrame(() => {
+          const ruler = ctrl.electrical.showRulerForItem(itemId);
+          setActiveElectricalRuler(ruler);
+          requestRenderRef.current?.();
+        });
+      } else {
+        if (commit && maxTravel > 8 && lastHit) {
+          const newId = createElectricalItemId();
+          onAddElectricalItemRef.current({
+            id: newId,
+            kind: activeElectricalDrag.kind,
+            wallId: lastHit.wallId,
+            u: Number(lastHit.u.toFixed(4)),
+            y: Number(lastHit.y.toFixed(4)),
+            color: normalizeElectricalColor(activeElectricalDrag.color),
+            ...(dragOrientation === 'vertical' ? { orientation: 'vertical' } : {}),
+          });
+          setActiveElectricalRuler(null);
+          onEndElectricalDragRef.current(null);
+        } else {
+          setActiveElectricalRuler(null);
+          onEndElectricalDragRef.current(commit && maxTravel <= 8 ? activeElectricalDrag.kind : null);
+        }
+      }
+      requestRenderRef.current?.();
+    };
+
+    const onUp = (e: PointerEvent) => {
+      updateAtPointer(e.clientX, e.clientY, !e.altKey);
+      finishDrag(true);
+    };
+    const onCancel = () => finishDrag(false);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        finishDrag(false);
+      } else if (e.code === 'KeyR' && canRotate) {
+        e.preventDefault();
+        dragOrientation = dragOrientation === 'vertical' ? 'horizontal' : 'vertical';
+        if (!activeElectricalDrag.repositionItemId) {
+          onChangeElectricalOrientationRef.current(dragOrientation);
+        }
+        updateAtPointer(lastClientX, lastClientY, lastSnapHeights);
+      }
+    };
+
+    window.addEventListener('pointermove', onMove, { passive: true });
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+    window.addEventListener('keydown', onKeyDown, { capture: true });
+
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      window.removeEventListener('keydown', onKeyDown, { capture: true });
+      if (!finished) {
+        electricalDragActiveRef.current = false;
+        ctrl.electrical.setPreview(null, null);
+        setElectricalDragChip(null);
+        requestRenderRef.current?.();
+      }
+    };
+  }, [activeElectricalDrag]);
 
   useEffect(() => {
     const nextSpec: WallPaintSpec = { texture: paintToolTexture, color: paintToolColor };
@@ -559,6 +927,25 @@ export function BathroomViewport({
       if (!candidates.some((obj) => isEffectivelyVisible(obj))) {
         setSelectedObj(null);
         setMoveMode(false);
+      }
+    }
+    // Keep selected electrical item & its 3D ruler synchronized with designConfig
+    if (selectedElectricalIdRef.current && controllerRef.current) {
+      const stillExists = (designConfig.electricalItems ?? []).some(
+        (it) => it.id === selectedElectricalIdRef.current
+      );
+      if (!stillExists) {
+        selectedElectricalIdRef.current = null;
+        setSelectedElectricalId(null);
+        controllerRef.current.electrical.setSelectedItemId(null);
+        controllerRef.current.electrical.showRulerForItem(null);
+        setActiveElectricalRuler(null);
+      } else if (!electricalDragActiveRef.current) {
+        controllerRef.current.electrical.setSelectedItemId(selectedElectricalIdRef.current);
+        const ruler = controllerRef.current.electrical.showRulerForItem(
+          selectedElectricalIdRef.current
+        );
+        setActiveElectricalRuler(ruler);
       }
     }
     syncSelectionHighlightRef.current?.();
@@ -878,6 +1265,8 @@ export function BathroomViewport({
       65
     );
     camera.position.set(...startPos);
+    cameraRef.current = camera;
+    domElRef.current = renderer.domElement;
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.target.set(...startTarget);
@@ -2364,8 +2753,70 @@ export function BathroomViewport({
       el.style.pointerEvents = 'auto';
     };
 
+    const updateElectricalOverlayPosition = () => {
+      bathroom.electrical.updateRulerScales(camera);
+
+      const el = electricalOverlayRef.current;
+      if (!el) return;
+      const selId = selectedElectricalIdRef.current;
+      if (
+        !selId ||
+        electricalDragActiveRef.current ||
+        paintToolActiveRef.current ||
+        vrPanoModeRef.current
+      ) {
+        el.style.opacity = '0';
+        el.style.pointerEvents = 'none';
+        return;
+      }
+
+      const anchor = bathroom.electrical.getItemAnchorWorld(selId);
+      if (!anchor) {
+        el.style.opacity = '0';
+        el.style.pointerEvents = 'none';
+        return;
+      }
+
+      _anchorWorld.copy(anchor);
+      camera.getWorldDirection(_camDir);
+      const toDot = _worldDelta.copy(_anchorWorld).sub(camera.position).dot(_camDir);
+      if (toDot <= 0.05) {
+        el.style.opacity = '0';
+        el.style.pointerEvents = 'none';
+        return;
+      }
+
+      _anchorNdc.copy(_anchorWorld).project(camera);
+      if (_anchorNdc.z > 1) {
+        el.style.opacity = '0';
+        el.style.pointerEvents = 'none';
+        return;
+      }
+
+      const w = container.clientWidth || window.innerWidth;
+      const h = container.clientHeight || window.innerHeight;
+      const px = (_anchorNdc.x * 0.5 + 0.5) * w;
+      const py = (-_anchorNdc.y * 0.5 + 0.5) * h;
+
+      const popW = el.offsetWidth || 276;
+      const popH = el.offsetHeight || 228;
+      const pad = 12;
+
+      // Prefer placing popover to the right of the fixture so the 3D ruler lines stay unobstructed
+      const preferRightX = px + 26;
+      const preferLeftX = px - popW - 26;
+      const rawX = preferRightX + popW + pad <= w ? preferRightX : preferLeftX;
+      const clampedX = THREE.MathUtils.clamp(rawX, pad, Math.max(pad, w - popW - pad));
+      const clampedY = THREE.MathUtils.clamp(py - popH * 0.5, pad, Math.max(pad, h - popH - pad));
+
+      el.style.transform = `translate3d(${Math.round(clampedX)}px, ${Math.round(clampedY)}px, 0)`;
+      el.style.opacity = '1';
+      el.style.pointerEvents = 'auto';
+    };
+
     const updateOverlayPosition = () => {
       updatePaintOverlayPosition();
+      updateElectricalOverlayPosition();
 
       const el = overlayRef.current;
       if (!el) return;
@@ -2550,6 +3001,14 @@ export function BathroomViewport({
       }
     };
 
+    const pickElectricalAtClientPoint = (clientX: number, clientY: number) => {
+      const rect = domEl.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return null;
+      _ndc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+      _ndc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+      return bathroom.electrical.pickPlacedItemFromNdc(_ndc, camera);
+    };
+
     // Jitter-tolerant double-tap recognizer for Oculus Quest 2 Theater Mode, touchscreens & mouse:
     // tolerates hand/controller wobble during trigger press and matches any two taps on the same 3D object.
     const tapState = {
@@ -2559,11 +3018,13 @@ export function BathroomViewport({
       downY: 0,
       downTime: 0,
       downPicked: null as THREE.Object3D | null,
+      downElectricalId: null as string | null,
       maxDrift: 0,
       lastTapTime: 0,
       lastTapX: 0,
       lastTapY: 0,
       lastTapObjId: null as string | null,
+      lastTapElectricalId: null as string | null,
       lastSelectActionTime: 0,
       suppressWalkEvent: null as PointerEvent | null,
     };
@@ -2575,6 +3036,7 @@ export function BathroomViewport({
         // Multi-touch (pinch-zoom) cancels tap tracking
         tapState.pointerId = null;
         tapState.downPicked = null;
+        tapState.downElectricalId = null;
         return;
       }
       tapState.pointerId = e.pointerId;
@@ -2583,7 +3045,10 @@ export function BathroomViewport({
       tapState.downY = e.clientY;
       tapState.downTime = performance.now();
       tapState.maxDrift = 0;
-      tapState.downPicked = pickEditableAtClientPoint(e.clientX, e.clientY);
+      tapState.downElectricalId = pickElectricalAtClientPoint(e.clientX, e.clientY)?.itemId ?? null;
+      tapState.downPicked = tapState.downElectricalId
+        ? null
+        : pickEditableAtClientPoint(e.clientX, e.clientY);
     };
 
     const onTapPointerMove = (e: PointerEvent) => {
@@ -2607,6 +3072,7 @@ export function BathroomViewport({
       const downY = tapState.downY;
       const downTime = tapState.downTime;
       const downPicked = tapState.downPicked;
+      const downElectricalId = tapState.downElectricalId;
       const maxDrift = Math.max(
         tapState.maxDrift,
         Math.hypot(e.clientX - downX, e.clientY - downY)
@@ -2614,8 +3080,16 @@ export function BathroomViewport({
       const pointerType = tapState.pointerType;
       tapState.pointerId = null;
       tapState.downPicked = null;
+      tapState.downElectricalId = null;
 
-      if (vrPanoModeRef.current || xrPresenting || objDragState.active) return;
+      if (
+        vrPanoModeRef.current ||
+        xrPresenting ||
+        objDragState.active ||
+        electricalDragActiveRef.current
+      ) {
+        return;
+      }
 
       const now = performance.now();
       const pressMs = now - downTime;
@@ -2627,6 +3101,46 @@ export function BathroomViewport({
         // Real camera drag / orbit gesture — not a tap
         tapState.lastTapTime = 0;
         tapState.lastTapObjId = null;
+        tapState.lastTapElectricalId = null;
+        return;
+      }
+
+      // Click-to-place Electrical Mode: single click on a wall installs the socket/switch
+      if (electricalPlaceKindRef.current) {
+        tapState.suppressWalkEvent = e;
+        tapState.lastTapTime = 0;
+        tapState.lastTapObjId = null;
+        tapState.lastTapElectricalId = null;
+
+        const rect = domEl.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          _ndc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+          _ndc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+          const placeOrientation = resolveElectricalOrientation(
+            electricalPlaceKindRef.current,
+            electricalOrientationRef.current
+          );
+          const hit = bathroom.electrical.pickWallPlacementFromNdc(
+            _ndc,
+            camera,
+            electricalPlaceKindRef.current,
+            bathroom.scene,
+            !e.altKey,
+            placeOrientation
+          );
+          if (hit) {
+            onAddElectricalItemRef.current({
+              id: createElectricalItemId(),
+              kind: electricalPlaceKindRef.current,
+              wallId: hit.wallId,
+              u: Number(hit.u.toFixed(4)),
+              y: Number(hit.y.toFixed(4)),
+              color: normalizeElectricalColor(electricalDefaultColorRef.current),
+              ...(placeOrientation === 'vertical' ? { orientation: 'vertical' } : {}),
+            });
+            requestRender();
+          }
+        }
         return;
       }
 
@@ -2635,6 +3149,7 @@ export function BathroomViewport({
         tapState.suppressWalkEvent = e;
         tapState.lastTapTime = 0;
         tapState.lastTapObjId = null;
+        tapState.lastTapElectricalId = null;
 
         const rect = domEl.getBoundingClientRect();
         if (rect.width > 0 && rect.height > 0) {
@@ -2683,9 +3198,13 @@ export function BathroomViewport({
         return;
       }
 
+      // Check placed sockets & switches first so double-clicking them opens the color & ruler popover
+      const upElectricalId = pickElectricalAtClientPoint(e.clientX, e.clientY)?.itemId ?? null;
+      const pickedElectricalId = upElectricalId ?? downElectricalId;
+
       // Prefer object under release point, falling back to object under press point (handles trigger-release wobble on thin fixtures)
-      const upPicked = pickEditableAtClientPoint(e.clientX, e.clientY);
-      const picked = upPicked ?? downPicked;
+      const upPicked = pickedElectricalId ? null : pickEditableAtClientPoint(e.clientX, e.clientY);
+      const picked = pickedElectricalId ? null : (upPicked ?? downPicked);
       const pickedId =
         picked && typeof picked.userData?.editableId === 'string'
           ? (picked.userData.editableId as string)
@@ -2696,35 +3215,72 @@ export function BathroomViewport({
       const maxBetweenTapPx = relaxed ? 96 : 52;
       const betweenDist = Math.hypot(e.clientX - tapState.lastTapX, e.clientY - tapState.lastTapY);
 
+      const sameElectricalDoubleTap =
+        Boolean(pickedElectricalId) &&
+        pickedElectricalId === tapState.lastTapElectricalId &&
+        dtTap <= maxDoubleTapMs;
       const sameObjectDoubleTap =
         Boolean(pickedId) && pickedId === tapState.lastTapObjId && dtTap <= maxDoubleTapMs;
       const nearbyDoubleTap = dtTap > 0 && dtTap <= maxDoubleTapMs && betweenDist <= maxBetweenTapPx;
 
+      if (sameElectricalDoubleTap || (nearbyDoubleTap && pickedElectricalId)) {
+        tapState.lastTapTime = 0;
+        tapState.lastTapObjId = null;
+        tapState.lastTapElectricalId = null;
+        tapState.lastSelectActionTime = now;
+        tapState.suppressWalkEvent = e;
+        setSelectedElectricalId(pickedElectricalId);
+        return;
+      }
+
       if (sameObjectDoubleTap || nearbyDoubleTap) {
         tapState.lastTapTime = 0;
         tapState.lastTapObjId = null;
+        tapState.lastTapElectricalId = null;
         tapState.lastSelectActionTime = now;
         tapState.suppressWalkEvent = e;
+        if (selectedElectricalIdRef.current) {
+          setSelectedElectricalId(null);
+        }
         applyPickedEditable(picked);
       } else {
-        if (pickedId) {
-          // Clicking an editable 3D object should not start walking into it (especially before the 2nd click)
+        if (pickedId || pickedElectricalId) {
+          // Clicking an editable 3D object or socket should not start walking into it before the 2nd click
           tapState.suppressWalkEvent = e;
         }
         tapState.lastTapTime = now;
         tapState.lastTapX = e.clientX;
         tapState.lastTapY = e.clientY;
         tapState.lastTapObjId = pickedId;
+        tapState.lastTapElectricalId = pickedElectricalId;
       }
     };
 
     const onDoubleClick = (e: MouseEvent) => {
-      if (vrPanoModeRef.current || xrPresenting || paintToolActiveRef.current) return;
+      if (
+        vrPanoModeRef.current ||
+        xrPresenting ||
+        paintToolActiveRef.current ||
+        electricalPlaceKindRef.current ||
+        electricalDragActiveRef.current
+      ) {
+        return;
+      }
       // Avoid double-handling when our jitter-tolerant pointerup recognizer just selected/deselected
       if (performance.now() - tapState.lastSelectActionTime < 260) return;
       tapState.lastTapTime = 0;
       tapState.lastTapObjId = null;
+      tapState.lastTapElectricalId = null;
       tapState.lastSelectActionTime = performance.now();
+
+      const elHit = pickElectricalAtClientPoint(e.clientX, e.clientY);
+      if (elHit) {
+        setSelectedElectricalId(elHit.itemId);
+        return;
+      }
+      if (selectedElectricalIdRef.current) {
+        setSelectedElectricalId(null);
+      }
       applyPickedEditable(pickEditableAtClientPoint(e.clientX, e.clientY));
     };
 
@@ -2882,6 +3438,28 @@ export function BathroomViewport({
     // Keyboard: Esc exits move mode / deselects / reverts active wall paint; Arrow keys nudge selected object in Move Mode
     const onSelectionKeyDown = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
+        return;
+      }
+      if (
+        e.code === 'KeyR' &&
+        electricalPlaceKindRef.current &&
+        supportsVerticalOrientation(electricalPlaceKindRef.current)
+      ) {
+        e.preventDefault();
+        const nextOrient: ElectricalOrientation =
+          electricalOrientationRef.current === 'vertical' ? 'horizontal' : 'vertical';
+        electricalOrientationRef.current = nextOrient;
+        onChangeElectricalOrientationRef.current(nextOrient);
+        return;
+      }
+      if (e.key === 'Escape' && selectedElectricalIdRef.current) {
+        e.preventDefault();
+        selectedElectricalIdRef.current = null;
+        setSelectedElectricalId(null);
+        bathroom.electrical.setSelectedItemId(null);
+        bathroom.electrical.showRulerForItem(null);
+        setActiveElectricalRuler(null);
+        requestRender();
         return;
       }
       if (e.key === 'Escape' && activePaintedWallRef.current) {
@@ -3122,6 +3700,69 @@ export function BathroomViewport({
     let lastWallHoverMs = 0;
     const onWallHoverPointerMove = (e: PointerEvent) => {
       if (e.pointerType === 'touch') return;
+      if (electricalDragActiveRef.current) {
+        if (bathroom.wallHover.clearHover()) {
+          requestRender();
+        }
+        return;
+      }
+
+      // Click-to-place Electrical Mode: live 3D fixture preview + center-to-edge 3D ruler on hovered wall
+      if (electricalPlaceKindRef.current) {
+        if (bathroom.wallHover.clearHover()) {
+          requestRender();
+        }
+        if (
+          xrPresenting ||
+          vrPanoModeRef.current ||
+          walkState.isDragging ||
+          panoState.isDragging ||
+          e.buttons !== 0
+        ) {
+          return;
+        }
+        const now = performance.now();
+        if (now - lastWallHoverMs < 20) return;
+        lastWallHoverMs = now;
+
+        const rect = domEl.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return;
+        wallHoverNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+        wallHoverNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+
+        const placeOrientation = resolveElectricalOrientation(
+          electricalPlaceKindRef.current,
+          electricalOrientationRef.current
+        );
+        const hit = bathroom.electrical.pickWallPlacementFromNdc(
+          wallHoverNdc,
+          camera,
+          electricalPlaceKindRef.current,
+          bathroom.scene,
+          !e.altKey,
+          placeOrientation
+        );
+        if (hit) {
+          bathroom.electrical.setPreview(
+            {
+              kind: electricalPlaceKindRef.current,
+              color: electricalDefaultColorRef.current,
+              wallId: hit.wallId,
+              u: hit.u,
+              y: hit.y,
+              orientation: placeOrientation,
+            },
+            null
+          );
+          bathroom.electrical.updateRulerScales(camera);
+          setActiveElectricalRuler(hit.ruler);
+        } else {
+          bathroom.electrical.setPreview(null, null);
+          setActiveElectricalRuler(null);
+        }
+        requestRender();
+        return;
+      }
 
       // Paint Roller Mode: highlight & live-repaint hovered wall in real time
       if (paintToolActiveRef.current) {
@@ -3234,6 +3875,11 @@ export function BathroomViewport({
     };
 
     const onWallHoverPointerLeave = () => {
+      if (electricalPlaceKindRef.current && !electricalDragActiveRef.current) {
+        bathroom.electrical.setPreview(null, null);
+        setActiveElectricalRuler(null);
+        requestRender();
+      }
       if (paintToolActiveRef.current) {
         const locked = activePaintedWallRef.current;
         if (locked) {
@@ -3711,6 +4357,8 @@ export function BathroomViewport({
         container.removeChild(domEl);
       }
       controllerRef.current = null;
+      cameraRef.current = null;
+      domElRef.current = null;
       requestRenderRef.current = null;
       syncWalkModeRef.current = null;
       syncVrPanoModeRef.current = null;
@@ -3898,22 +4546,90 @@ export function BathroomViewport({
   const activePaintTextureMeta =
     WALL_PAINT_TEXTURES.find((t) => t.id === paintToolTexture) ?? WALL_PAINT_TEXTURES[0];
 
+  const selectedElectricalItem = selectedElectricalId
+    ? (designConfig.electricalItems ?? []).find((it) => it.id === selectedElectricalId) ?? null
+    : null;
+  const selectedElectricalMeta = selectedElectricalItem
+    ? ELECTRICAL_CATALOG_MAP[selectedElectricalItem.kind]
+    : null;
+
+  const updateSelectedElectricalFromEdgeCm = (
+    edge: 'left' | 'right' | 'bottom',
+    cmValue: number
+  ) => {
+    if (!selectedElectricalItem || !activeElectricalRuler || !Number.isFinite(cmValue)) return;
+    const ctrl = controllerRef.current;
+    if (!ctrl) return;
+    const distM = Math.max(0, cmValue) / 100;
+    let nextU = selectedElectricalItem.u;
+    let nextY = selectedElectricalItem.y;
+    if (edge === 'left') {
+      nextU = activeElectricalRuler.leftEdgeU + distM;
+    } else if (edge === 'right') {
+      nextU = activeElectricalRuler.rightEdgeU - distM;
+    } else {
+      nextY = distM;
+    }
+    const clamped = ctrl.electrical.clampItemPosition(
+      selectedElectricalItem.wallId,
+      selectedElectricalItem.kind,
+      nextU,
+      nextY,
+      selectedElectricalItem.orientation
+    );
+    if (!clamped) return;
+    onUpdateElectricalItemRef.current(selectedElectricalItem.id, {
+      u: Number(clamped.u.toFixed(4)),
+      y: Number(clamped.y.toFixed(4)),
+    });
+  };
+
+  const setSelectedElectricalOrientation = (nextOrientation: ElectricalOrientation) => {
+    if (!selectedElectricalItem || !supportsVerticalOrientation(selectedElectricalItem.kind)) {
+      return;
+    }
+    const ctrl = controllerRef.current;
+    const clamped = ctrl?.electrical.clampItemPosition(
+      selectedElectricalItem.wallId,
+      selectedElectricalItem.kind,
+      selectedElectricalItem.u,
+      selectedElectricalItem.y,
+      nextOrientation
+    );
+    onUpdateElectricalItemRef.current(selectedElectricalItem.id, {
+      orientation: nextOrientation,
+      ...(clamped
+        ? {
+            u: Number(clamped.u.toFixed(4)),
+            y: Number(clamped.y.toFixed(4)),
+          }
+        : {}),
+    });
+  };
+
+  const activeElectricalToolKind = activeElectricalDrag?.kind ?? electricalPlaceKind;
+  const activeElectricalToolMeta = activeElectricalToolKind
+    ? ELECTRICAL_CATALOG_MAP[activeElectricalToolKind]
+    : null;
+
   return (
     <div className="relative h-full w-full">
       <div
         ref={mountRef}
         className={`h-full w-full touch-none ${
-          isDraggingObj
+          isDraggingObj || activeElectricalDrag
             ? 'cursor-grabbing'
-            : paintToolActive
-              ? hoveredPaintWall?.blockedReason
-                ? 'cursor-not-allowed'
-                : 'cursor-crosshair'
-              : moveMode
-                ? 'cursor-move'
-                : walkMode
-                  ? 'cursor-crosshair active:cursor-grabbing'
-                  : 'cursor-grab active:cursor-grabbing'
+            : electricalPlaceKind
+              ? 'cursor-crosshair'
+              : paintToolActive
+                ? hoveredPaintWall?.blockedReason
+                  ? 'cursor-not-allowed'
+                  : 'cursor-crosshair'
+                : moveMode
+                  ? 'cursor-move'
+                  : walkMode
+                    ? 'cursor-crosshair active:cursor-grabbing'
+                    : 'cursor-grab active:cursor-grabbing'
         }`}
       />
 
@@ -4029,6 +4745,348 @@ export function BathroomViewport({
             </div>
           </div>
         )}
+      </div>
+
+      {/* Top-Center Live Electrical Placement / Drag Ruler Banner */}
+      {activeElectricalToolMeta && !vrPanoMode && (
+        <div className="pointer-events-auto fixed top-3 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2.5 border border-[#e4b468]/65 bg-[#171a19]/96 px-3 py-1.5 shadow-xl select-none sm:top-4">
+          <Plug className="h-3.5 w-3.5 shrink-0 text-[#f2c97d]" />
+          <div className="flex flex-col leading-tight">
+            <span className="text-[11px] font-semibold text-[#f0efec]">
+              {activeElectricalDrag?.repositionItemId
+                ? `Перемещение · ${activeElectricalToolMeta.label}`
+                : activeElectricalToolMeta.label}
+              {activeElectricalRuler
+                ? ` · ${activeElectricalRuler.roomName} (${activeElectricalRuler.wallName})`
+                : ''}
+            </span>
+            <span className="font-mono-nums text-[10px] text-[#e5d2ad]">
+              {activeElectricalRuler ? (
+                <>
+                  От центра: пол{' '}
+                  <strong className="text-[#f5d38c]">
+                    {Math.round(activeElectricalRuler.bottomDistM * 100)} см
+                  </strong>
+                  {' · '}слева{' '}
+                  <strong className="text-[#eef2f0]">
+                    {Math.round(activeElectricalRuler.leftDistM * 100)} см
+                  </strong>
+                  {' · '}справа{' '}
+                  <strong className="text-[#eef2f0]">
+                    {Math.round(activeElectricalRuler.rightDistM * 100)} см
+                  </strong>
+                  {activeElectricalRuler.snappedHeightCm !== null && (
+                    <span className="ml-1.5 text-[#9ce2b4]">
+                      · стандарт {activeElectricalRuler.snappedHeightCm} см
+                    </span>
+                  )}
+                  {activeElectricalToolKind && supportsVerticalOrientation(activeElectricalToolKind) && (
+                    <span className="ml-1.5 text-[#b5beb8]">· R — повернуть</span>
+                  )}
+                </>
+              ) : activeElectricalDrag ? (
+                activeElectricalToolKind && supportsVerticalOrientation(activeElectricalToolKind)
+                  ? 'Наведите на стену и отпустите · R — вертикально/горизонтально'
+                  : 'Наведите на любую стену и отпустите · Alt — без привязки к высоте'
+              ) : (
+                'Наведите на стену и нажмите, чтобы установить · двойной клик меняет цвет'
+              )}
+            </span>
+          </div>
+          {electricalPlaceKind &&
+            !activeElectricalDrag &&
+            supportsVerticalOrientation(electricalPlaceKind) && (
+              <button
+                type="button"
+                onClick={() =>
+                  onChangeElectricalOrientationRef.current(
+                    electricalOrientation === 'vertical' ? 'horizontal' : 'vertical'
+                  )
+                }
+                className="flex items-center gap-1 border border-[#e4b468]/45 bg-[#262218] px-2 py-1 text-[10px] font-medium text-[#f5dfb1] transition-colors hover:border-[#e4b468] hover:bg-[#322c1f]"
+                title="Повернуть розетку (R)"
+              >
+                <RotateCw className="h-3 w-3" />
+                <span>{electricalOrientation === 'vertical' ? 'Вертик.' : 'Гориз.'}</span>
+              </button>
+            )}
+          {electricalPlaceKind && !activeElectricalDrag && (
+            <button
+              type="button"
+              onClick={() => onCancelElectricalPlaceRef.current()}
+              className="ml-1 border border-white/15 bg-[#232926] px-2 py-1 text-[10.5px] font-medium text-[#e5ebe7] transition-colors hover:border-white/30 hover:bg-[#2d3530] hover:text-white"
+            >
+              Готово
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Cursor-following chip while dragging a socket/switch off-wall */}
+      {electricalDragChip && !electricalDragChip.onWall && (
+        <div
+          className="pointer-events-none fixed top-0 left-0 z-50 flex items-center gap-2 border border-[#e4b468]/70 bg-[#171a19]/96 px-2.5 py-1.5 shadow-2xl select-none"
+          style={{
+            transform: `translate3d(${Math.round(electricalDragChip.x + 14)}px, ${Math.round(
+              electricalDragChip.y + 14
+            )}px, 0)`,
+          }}
+        >
+          <span
+            className="h-3.5 w-3.5 shrink-0 border border-white/30"
+            style={{ backgroundColor: electricalDragChip.color }}
+          />
+          <div className="flex flex-col leading-tight">
+            <span className="text-[11px] font-semibold text-[#f3f2ee]">
+              {electricalDragChip.label}
+            </span>
+            <span className="text-[9.5px] text-[#e4c489]">Перетяните на стену</span>
+          </div>
+        </div>
+      )}
+
+      {/* Floating Screen-Anchored Electrical Socket/Switch Editor (Double-Click) */}
+      <div
+        ref={electricalOverlayRef}
+        style={{ opacity: 0, pointerEvents: 'none', willChange: 'transform, opacity' }}
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={(e) => e.stopPropagation()}
+        onDoubleClick={(e) => e.stopPropagation()}
+        className="fixed top-0 left-0 z-30 transition-opacity duration-100 select-none"
+      >
+        {selectedElectricalItem &&
+          selectedElectricalMeta &&
+          !activeElectricalDrag &&
+          !paintToolActive && (
+            <div className="w-[276px] border border-[#e4b468]/55 bg-[#171a19]/96 shadow-2xl">
+              <div className="flex items-center justify-between gap-2 border-b border-white/10 px-2.5 py-1.5">
+                <div className="flex min-w-0 items-center gap-2">
+                  <span
+                    className="h-3.5 w-3.5 shrink-0 border border-white/30"
+                    style={{ backgroundColor: selectedElectricalItem.color }}
+                  />
+                  <div className="min-w-0">
+                    <div className="truncate text-[11px] leading-tight font-semibold text-[#f0efec]">
+                      {selectedElectricalMeta.label}
+                    </div>
+                    <div className="truncate text-[9.5px] leading-tight text-[#a9b5ad]">
+                      {activeElectricalRuler
+                        ? `${activeElectricalRuler.roomName} · ${activeElectricalRuler.wallName}`
+                        : selectedElectricalMeta.subtitle}
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedElectricalId(null)}
+                  className="p-0.5 text-[#8f9590] hover:text-white"
+                  aria-label="Закрыть панель электрики"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+
+              {/* Color Picker */}
+              <div className="border-b border-white/10 px-2.5 py-2">
+                <div className="mb-1.5 flex items-center justify-between text-[9.5px] tracking-wide text-[#9ca39e] uppercase">
+                  <span>Цвет рамки и клавиш</span>
+                  <span className="font-mono-nums text-[#cfcec7] normal-case">
+                    {ELECTRICAL_COLORS.find(
+                      (c) => c.hex.toLowerCase() === selectedElectricalItem.color.toLowerCase()
+                    )?.name ?? selectedElectricalItem.color.toUpperCase()}
+                  </span>
+                </div>
+                <div className="grid grid-cols-8 gap-1">
+                  {ELECTRICAL_COLORS.map((swatch) => {
+                    const active =
+                      selectedElectricalItem.color.toLowerCase() === swatch.hex.toLowerCase();
+                    return (
+                      <button
+                        key={swatch.hex}
+                        type="button"
+                        onClick={() =>
+                          onUpdateElectricalItemRef.current(selectedElectricalItem.id, {
+                            color: swatch.hex,
+                          })
+                        }
+                        title={swatch.name}
+                        className={`h-6 w-full border transition-transform ${
+                          active
+                            ? 'scale-105 border-[#f2c97d] ring-1 ring-[#f2c97d]'
+                            : 'border-white/20 hover:border-white/60'
+                        }`}
+                        style={{ backgroundColor: swatch.hex }}
+                      />
+                    );
+                  })}
+                </div>
+                <label className="mt-1.5 flex cursor-pointer items-center justify-between border border-white/10 bg-[#1e2221] px-2 py-1 text-[10px] text-[#c8cec9] hover:border-white/25">
+                  <span>Свой оттенок</span>
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-mono-nums text-[9.5px] text-[#9fa8a1]">
+                      {selectedElectricalItem.color.toUpperCase()}
+                    </span>
+                    <input
+                      type="color"
+                      value={selectedElectricalItem.color}
+                      onChange={(e) =>
+                        onUpdateElectricalItemRef.current(selectedElectricalItem.id, {
+                          color: normalizeElectricalColor(e.target.value),
+                        })
+                      }
+                      className="h-4 w-6 cursor-pointer border border-white/20 bg-transparent p-0"
+                    />
+                  </div>
+                </label>
+              </div>
+
+              {/* Exact Center-to-Edge Measurements (cm) */}
+              {activeElectricalRuler && (
+                <div className="border-b border-white/10 px-2.5 py-2">
+                  <div className="mb-1.5 flex items-center justify-between text-[9.5px] tracking-wide text-[#9ca39e] uppercase">
+                    <span>От центра до граней (см)</span>
+                    <span className="font-mono-nums text-[#8e9991] normal-case">
+                      потолок {Math.round(activeElectricalRuler.topDistM * 100)} см
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <label className="flex flex-col gap-0.5 text-[9.5px] text-[#a5aea8]">
+                      <span>Слева</span>
+                      <input
+                        type="number"
+                        min={4}
+                        max={900}
+                        step={1}
+                        value={Math.round(activeElectricalRuler.leftDistM * 100)}
+                        onChange={(e) =>
+                          updateSelectedElectricalFromEdgeCm('left', Number(e.target.value))
+                        }
+                        className="font-mono-nums w-full border border-white/15 bg-[#1e2221] px-1.5 py-1 text-[11px] font-medium text-[#f2f1ed] focus:border-[#e4b468] focus:outline-none"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-0.5 text-[9.5px] text-[#a5aea8]">
+                      <span>Справа</span>
+                      <input
+                        type="number"
+                        min={4}
+                        max={900}
+                        step={1}
+                        value={Math.round(activeElectricalRuler.rightDistM * 100)}
+                        onChange={(e) =>
+                          updateSelectedElectricalFromEdgeCm('right', Number(e.target.value))
+                        }
+                        className="font-mono-nums w-full border border-white/15 bg-[#1e2221] px-1.5 py-1 text-[11px] font-medium text-[#f2f1ed] focus:border-[#e4b468] focus:outline-none"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-0.5 text-[9.5px] text-[#e5c98e]">
+                      <span>От пола</span>
+                      <input
+                        type="number"
+                        min={10}
+                        max={280}
+                        step={1}
+                        value={Math.round(activeElectricalRuler.bottomDistM * 100)}
+                        onChange={(e) =>
+                          updateSelectedElectricalFromEdgeCm('bottom', Number(e.target.value))
+                        }
+                        className="font-mono-nums w-full border border-[#e4b468]/45 bg-[#232018] px-1.5 py-1 text-[11px] font-semibold text-[#f7dca0] focus:border-[#f2c97d] focus:outline-none"
+                      />
+                    </label>
+                  </div>
+                  <div className="mt-1.5 grid grid-cols-3 gap-1">
+                    {[30, 90, 110].map((cm) => {
+                      const activeH =
+                        Math.abs(Math.round(activeElectricalRuler.bottomDistM * 100) - cm) <= 1;
+                      return (
+                        <button
+                          key={cm}
+                          type="button"
+                          onClick={() => updateSelectedElectricalFromEdgeCm('bottom', cm)}
+                          className={`font-mono-nums border py-0.5 text-[9.5px] transition-colors ${
+                            activeH
+                              ? 'border-[#e4b468]/75 bg-[#2d271a] text-[#f7dca0]'
+                              : 'border-white/10 bg-[#1e2221] text-[#b4bbb6] hover:border-white/25 hover:text-white'
+                          }`}
+                        >
+                          {cm} см
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Orientation toggle strictly for 2-gang and 3-gang sockets */}
+              {supportsVerticalOrientation(selectedElectricalItem.kind) && (
+                <div className="border-b border-white/10 px-2.5 py-2">
+                  <div className="mb-1.5 text-[9.5px] tracking-wide text-[#9ca39e] uppercase">
+                    Ориентация
+                  </div>
+                  <div className="grid grid-cols-2 gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedElectricalOrientation('horizontal')}
+                      className={`border py-1 text-[10.5px] font-medium transition-colors ${
+                        (selectedElectricalItem.orientation ?? 'horizontal') === 'horizontal'
+                          ? 'border-[#e4b468]/75 bg-[#2d271a] text-[#f7dca0]'
+                          : 'border-white/10 bg-[#1e2221] text-[#b4bbb6] hover:border-white/25 hover:text-white'
+                      }`}
+                    >
+                      Горизонтально
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedElectricalOrientation('vertical')}
+                      className={`border py-1 text-[10.5px] font-medium transition-colors ${
+                        selectedElectricalItem.orientation === 'vertical'
+                          ? 'border-[#e4b468]/75 bg-[#2d271a] text-[#f7dca0]'
+                          : 'border-white/10 bg-[#1e2221] text-[#b4bbb6] hover:border-white/25 hover:text-white'
+                      }`}
+                    >
+                      Вертикально
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Actions: Drag to Move / Delete */}
+              <div className="grid grid-cols-2 gap-1.5 p-1.5">
+                <button
+                  type="button"
+                  onPointerDown={(e) => {
+                    if (e.button !== 0 && e.pointerType === 'mouse') return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setRepositionElectricalSession({
+                      kind: selectedElectricalItem.kind,
+                      color: selectedElectricalItem.color,
+                      orientation: selectedElectricalItem.orientation,
+                      startX: e.clientX,
+                      startY: e.clientY,
+                      repositionItemId: selectedElectricalItem.id,
+                    });
+                  }}
+                  className="flex cursor-grab items-center justify-center gap-1 border border-[#e4b468]/50 bg-[#27231a] px-2 py-1.5 text-[10.5px] font-medium text-[#f5dfb1] transition-colors hover:border-[#e4b468] hover:bg-[#332d1f] active:cursor-grabbing"
+                  title="Зажмите и перетяните на новое место на стене"
+                >
+                  <Move className="h-3.5 w-3.5" />
+                  <span>Перетянуть</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const id = selectedElectricalItem.id;
+                    setSelectedElectricalId(null);
+                    onDeleteElectricalItemRef.current(id);
+                  }}
+                  className="flex items-center justify-center gap-1 border border-white/14 bg-[#222524] px-2 py-1.5 text-[10.5px] font-medium text-[#d8d6cf] transition-colors hover:border-[#c97e7e]/60 hover:bg-[#322222] hover:text-[#f5c8c8]"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  <span>Удалить</span>
+                </button>
+              </div>
+            </div>
+          )}
       </div>
 
       {/* Non-blocking GLB Load Error Notice */}

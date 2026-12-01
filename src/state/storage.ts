@@ -29,6 +29,7 @@ import {
   DEFAULT_AVATAR_HEIGHT_CM,
   sanitizeAvatarHeightCm,
 } from '../scene/vrAvatar';
+import { sanitizeElectricalItems } from '../scene/electricalSystem';
 import { sanitizeWallPaints } from '../scene/wallPaintSystem';
 
 const APP_STATE_KEY = 'interior_3d_state_v1';
@@ -202,6 +203,7 @@ export function sanitizeAppState(
       : pickFromSet(bedroomWallRaw, VALID_WALL_FINISHES, base.designConfig.bedroomWallFinish);
 
   const wallPaints = sanitizeWallPaints(rawDesign.wallPaints);
+  const electricalItems = sanitizeElectricalItems(rawDesign.electricalItems);
 
   const designConfig: DesignConfig = {
     wallFinish: pickFromSet(rawDesign.wallFinish, VALID_WALL_FINISHES, base.designConfig.wallFinish),
@@ -220,6 +222,7 @@ export function sanitizeAppState(
         ? rawDesign.curtains
         : base.designConfig.curtains,
     ...(Object.keys(wallPaints).length > 0 ? { wallPaints } : {}),
+    ...(electricalItems.length > 0 ? { electricalItems } : {}),
   };
 
   const objectEdits: ObjectEditsMap = {};

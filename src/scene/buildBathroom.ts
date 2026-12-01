@@ -39,6 +39,7 @@ import {
   createWallHoverVisualizer,
   WallHoverVisualizer,
 } from './wallHoverDimensions';
+import { createElectricalSystem, ElectricalSystemHandle } from './electricalSystem';
 import { createWallPaintSystem, WallPaintSystemHandle } from './wallPaintSystem';
 
 export interface BathroomSceneController {
@@ -47,6 +48,7 @@ export interface BathroomSceneController {
   navigation: SceneNavigationAdapter;
   wallHover: WallHoverVisualizer;
   wallPaint: WallPaintSystemHandle;
+  electrical: ElectricalSystemHandle;
   setPointLightsEnabled: (enabled: boolean) => void;
   setLightingMode: (mode: LightingMode) => void;
   setFloorFinish: (finishId: FloorFinishId) => void;
@@ -899,11 +901,16 @@ export function buildBathroomScene(
   scene.add(wallPaint.group);
   wallPaint.group.updateMatrixWorld(true);
 
+  const electrical = createElectricalSystem(demoWallSegments, anisotropy);
+  scene.add(electrical.group);
+  electrical.group.updateMatrixWorld(true);
+
   let sceneDisposed = false;
 
   const setDesignConfigWithPaints = (config: DesignConfig) => {
     apartmentShell.setDesignConfig(config);
     wallPaint.setCommittedPaints(config.wallPaints ?? {});
+    electrical.setItems(config.electricalItems ?? []);
   };
 
   const setObjectEdits = (edits: ObjectEditsMap, callbacks?: ObjectEditsCallbacks) => {
@@ -921,6 +928,7 @@ export function buildBathroomScene(
     sceneDisposed = true;
     wallHover.dispose();
     wallPaint.dispose();
+    electrical.dispose();
     editableIndex.forEach((objs) => {
       for (const obj of objs) {
         const prevModel = obj.userData.variantModelGroup as THREE.Group | undefined;
@@ -960,6 +968,7 @@ export function buildBathroomScene(
     navigation: DEMO_NAVIGATION_ADAPTER,
     wallHover,
     wallPaint,
+    electrical,
     setLightingMode,
     setPointLightsEnabled,
     setFloorFinish: apartmentShell.setFloorFinish,
@@ -970,7 +979,8 @@ export function buildBathroomScene(
     updateCutaway: (viewMode, cameraPos, activePreset) => {
       const changed = updateCutaway(viewMode, cameraPos, activePreset as CameraPresetId);
       const paintChanged = wallPaint.syncCutawayVisibility();
-      return changed || paintChanged;
+      const elecChanged = electrical.syncCutawayVisibility();
+      return changed || paintChanged || elecChanged;
     },
     updateBalconyDoor: apartmentShell.updateBalconyDoor,
     dispose,

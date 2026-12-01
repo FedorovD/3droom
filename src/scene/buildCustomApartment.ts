@@ -30,6 +30,7 @@ import {
   WallDimensionSegment,
   WallOpeningDim,
 } from './wallHoverDimensions';
+import { createElectricalSystem } from './electricalSystem';
 import { createWallPaintSystem } from './wallPaintSystem';
 
 const EXT_WALL_T = 0.26;
@@ -1192,11 +1193,16 @@ export function buildCustomApartmentScene(
   scene.add(wallPaint.group);
   wallPaint.group.updateMatrixWorld(true);
 
+  const electrical = createElectricalSystem(wallHoverSegments, anisotropy);
+  scene.add(electrical.group);
+  electrical.group.updateMatrixWorld(true);
+
   let sceneDisposed = false;
 
   const setDesignConfigWithPaints = (config: DesignConfig) => {
     setDesignConfig(config);
     wallPaint.setCommittedPaints(config.wallPaints ?? {});
+    electrical.setItems(config.electricalItems ?? []);
   };
 
   const setObjectEdits = (edits: ObjectEditsMap, callbacks?: ObjectEditsCallbacks) => {
@@ -1217,6 +1223,7 @@ export function buildCustomApartmentScene(
     sceneDisposed = true;
     wallHover.dispose();
     wallPaint.dispose();
+    electrical.dispose();
     editableIndex.forEach((objs) => {
       for (const obj of objs) {
         const prevModel = obj.userData.variantModelGroup as THREE.Group | undefined;
@@ -1259,6 +1266,7 @@ export function buildCustomApartmentScene(
     navigation,
     wallHover,
     wallPaint,
+    electrical,
     setLightingMode,
     setPointLightsEnabled,
     setFloorFinish,
@@ -1269,7 +1277,8 @@ export function buildCustomApartmentScene(
     updateCutaway: (viewMode, cameraPos, activePreset) => {
       const changed = updateCutaway(viewMode, cameraPos, activePreset);
       const paintChanged = wallPaint.syncCutawayVisibility();
-      return changed || paintChanged;
+      const elecChanged = electrical.syncCutawayVisibility();
+      return changed || paintChanged || elecChanged;
     },
     updateBalconyDoor: () => false,
     dispose,
