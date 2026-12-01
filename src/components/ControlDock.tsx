@@ -149,6 +149,8 @@ interface ControlDockProps {
   onResetDesign: () => void;
   dimensionMode: DimensionMode;
   onCycleDimensions: () => void;
+  measureToolActive: boolean;
+  onToggleMeasureTool: () => void;
   dockCollapsed: boolean;
   onToggleDock: () => void;
   finishMenuOpen: boolean;
@@ -233,6 +235,8 @@ export function ControlDock({
   onResetDesign,
   dimensionMode,
   onCycleDimensions,
+  measureToolActive,
+  onToggleMeasureTool,
   dockCollapsed,
   onToggleDock,
   finishMenuOpen,
@@ -3123,6 +3127,37 @@ export function ControlDock({
                 >
                   <Ruler className="h-3.5 w-3.5" />
                   <span>Размеры</span>
+                </button>
+
+                {/* Straight-line Tape Measure Tool (works in Walk Mode, 3/4 view, and Top-Down Plan) */}
+                <button
+                  type="button"
+                  onClick={onToggleMeasureTool}
+                  aria-pressed={measureToolActive}
+                  title="Рулетка (M): измерить прямую линию между двумя точками в прогулке, 3/4 и на плане сверху"
+                  className={`flex shrink-0 items-center gap-1.5 px-2 py-1.5 text-[11px] font-medium whitespace-nowrap transition-colors sm:px-2.5 sm:text-xs ${
+                    measureToolActive
+                      ? 'bg-[#e4b468] text-[#141716]'
+                      : 'bg-[#222524] text-[#d1cfc8] hover:bg-[#2c302e] hover:text-white'
+                  }`}
+                >
+                  <svg
+                    viewBox="0 0 16 16"
+                    className="h-3.5 w-3.5 shrink-0"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.5"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M2 4v8" />
+                    <path d="M14 4v8" />
+                    <path d="M2 8h12" />
+                    <path d="M4.5 6L2.5 8l2 2" />
+                    <path d="M11.5 6l2 2-2 2" />
+                  </svg>
+                  <span>Рулетка</span>
                 </button>
 
                 {/* Scale Human Avatar Toggle (160-190 cm + VR hands/footprint) */}

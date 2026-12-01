@@ -84,6 +84,14 @@ import {
   resolveElectricalOrientation,
   supportsVerticalOrientation,
 } from '../scene/electricalSystem';
+import {
+  createMeasureRuler,
+  formatMeasureDistancePrimary,
+  isTopDownCameraView,
+  MeasureProjectionMode,
+  MeasureRulerHandle,
+  MeasureSummary,
+} from '../scene/measureRuler';
 
 export interface ElectricalDragSession {
   kind: ElectricalKind;
@@ -179,6 +187,8 @@ interface BathroomViewportProps {
     patch: Partial<Omit<PlacedElectricalItem, 'id'>>
   ) => void;
   onDeleteElectricalItem: (id: string) => void;
+  measureToolActive: boolean;
+  onExitMeasureTool: () => void;
 }
 
 // Module-scope reusable math helpers (zero GC inside render loop)
@@ -324,6 +334,8 @@ export function BathroomViewport({
   onAddElectricalItem,
   onUpdateElectricalItem,
   onDeleteElectricalItem,
+  measureToolActive,
+  onExitMeasureTool,
 }: BathroomViewportProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const overlayRef = useRef<HTMLDivElement | null>(null);
@@ -352,6 +364,14 @@ export function BathroomViewport({
     label: string;
     color: string;
   } | null>(null);
+
+  // Interactive 3D straight-line tape measure ("Рулетка") HUD state
+  const [measureSummary, setMeasureSummary] = useState<MeasureSummary>({
+    count: 0,
+    hasStartPoint: false,
+    active: null,
+  });
+  const [resolvedMeasureMode, setResolvedMeasureMode] = useState<MeasureProjectionMode>('3d');
 
   // Double-click selected object state, move mode & replace picker
   const [selectedObj, setSelectedObj] = useState<EditableMeta | null>(null);
@@ -433,6 +453,17 @@ export function BathroomViewport({
   const onAddElectricalItemRef = useRef(onAddElectricalItem);
   const onUpdateElectricalItemRef = useRef(onUpdateElectricalItem);
   const onDeleteElectricalItemRef = useRef(onDeleteElectricalItem);
+  const measureToolActiveRef = useRef<boolean>(measureToolActive);
+  const onExitMeasureToolRef = useRef(onExitMeasureTool);
+  const measureRulerRef = useRef<MeasureRulerHandle | null>(null);
+  const measureModeOverrideRef = useRef<MeasureProjectionMode | null>(null);
+  const refreshMeasureHoverRef = useRef<((shiftHeld?: boolean) => void) | null>(null);
+  const lastMeasurePointerRef = useRef<{
+    clientX: number;
+    clientY: number;
+    inside: boolean;
+    shiftKey: boolean;
+  }>({ clientX: 0, clientY: 0, inside: false, shiftKey: false });
 
   const transitionRef = useRef<{
     active: boolean;
@@ -560,6 +591,53 @@ export function BathroomViewport({
     }
     requestRenderRef.current?.();
   }, [electricalPlaceKind]);
+
+  useEffect(() => {
+    onExitMeasureToolRef.current = onExitMeasureTool;
+  }, [onExitMeasureTool]);
+
+  useEffect(() => {
+    measureToolActiveRef.current = measureToolActive;
+    if (measureToolActive) {
+      selectedIdRef.current = null;
+      moveModeRef.current = false;
+      setSelectedObj(null);
+      setMoveMode(false);
+      setReplaceOpen(false);
+      syncSelectionHighlightRef.current?.();
+      selectedElectricalIdRef.current = null;
+      setSelectedElectricalId(null);
+      controllerRef.current?.electrical.setSelectedItemId(null);
+      controllerRef.current?.electrical.setPreview(null, null);
+      controllerRef.current?.electrical.showRulerForItem(null);
+      setActiveElectricalRuler(null);
+      controllerRef.current?.wallHover.clearHover();
+      measureModeOverrideRef.current = null;
+      const autoMode: MeasureProjectionMode =
+        !walkModeRef.current &&
+        (activePresetRef.current === 'plan' ||
+          (cameraRef.current ? isTopDownCameraView(cameraRef.current, false) : false))
+          ? 'horizontal'
+          : '3d';
+      setResolvedMeasureMode(autoMode);
+    } else {
+      measureModeOverrideRef.current = null;
+      lastMeasurePointerRef.current.inside = false;
+      const cleared = measureRulerRef.current?.clearAll();
+      setMeasureSummary(cleared ?? { count: 0, hasStartPoint: false, active: null });
+    }
+    requestRenderRef.current?.();
+  }, [measureToolActive]);
+
+  // Auto-adapt measurement projection when switching between Walk, 3/4, and Top-Down Plan views
+  useEffect(() => {
+    if (!measureToolActiveRef.current) return;
+    measureModeOverrideRef.current = null;
+    const autoMode: MeasureProjectionMode =
+      !walkMode && activePreset === 'plan' ? 'horizontal' : '3d';
+    setResolvedMeasureMode(autoMode);
+    refreshMeasureHoverRef.current?.();
+  }, [walkMode, activePreset]);
 
   useEffect(() => {
     paintToolActiveRef.current = paintToolActive;
@@ -1135,6 +1213,11 @@ export function BathroomViewport({
     selectionMat.transparent = true;
     selectionMat.opacity = 0.92;
     bathroom.scene.add(selectionHelper);
+
+    // Interactive 3D Straight-Line Tape Measure ("Рулетка")
+    const measureRuler = createMeasureRuler(maxAnisotropy);
+    bathroom.scene.add(measureRuler.group);
+    measureRulerRef.current = measureRuler;
 
     // VR Rig + Oculus Quest 2 parabolic teleport arc, floor reticle & subtle controller pointers
     const vrRig = new THREE.Group();
@@ -2581,9 +2664,42 @@ export function BathroomViewport({
       }
     };
 
+    const getEffectiveMeasureMode = (): MeasureProjectionMode => {
+      if (measureModeOverrideRef.current) return measureModeOverrideRef.current;
+      return isTopDownCameraView(camera, walkModeRef.current) ? 'horizontal' : '3d';
+    };
+
+    const refreshMeasureHover = (shiftOverride?: boolean) => {
+      if (!measureToolActiveRef.current) return;
+      const ptr = lastMeasurePointerRef.current;
+      if (!ptr.inside) {
+        requestRender();
+        return;
+      }
+      const rect = renderer.domElement.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      _ndc.x = ((ptr.clientX - rect.left) / rect.width) * 2 - 1;
+      _ndc.y = -((ptr.clientY - rect.top) / rect.height) * 2 + 1;
+      const mode = getEffectiveMeasureMode();
+      setResolvedMeasureMode((prev) => (prev === mode ? prev : mode));
+      const shiftHeld = shiftOverride ?? ptr.shiftKey;
+      const hit = measureRuler.pickSurfaceFromNdc(_ndc, camera, bathroom.scene, navBounds);
+      const summary = measureRuler.updateHover(hit, mode, shiftHeld, camera);
+      setMeasureSummary(summary);
+      requestRender();
+    };
+    refreshMeasureHoverRef.current = refreshMeasureHover;
+
     const onKeyUp = (e: KeyboardEvent) => {
       if (walkState.keys.delete(e.code) && walkModeRef.current) {
         requestRender();
+      }
+      if (
+        measureToolActiveRef.current &&
+        (e.code === 'ShiftLeft' || e.code === 'ShiftRight')
+      ) {
+        lastMeasurePointerRef.current.shiftKey = false;
+        refreshMeasureHover(false);
       }
     };
 
@@ -2763,6 +2879,7 @@ export function BathroomViewport({
         !selId ||
         electricalDragActiveRef.current ||
         paintToolActiveRef.current ||
+        measureToolActiveRef.current ||
         vrPanoModeRef.current
       ) {
         el.style.opacity = '0';
@@ -3045,10 +3162,17 @@ export function BathroomViewport({
       tapState.downY = e.clientY;
       tapState.downTime = performance.now();
       tapState.maxDrift = 0;
-      tapState.downElectricalId = pickElectricalAtClientPoint(e.clientX, e.clientY)?.itemId ?? null;
-      tapState.downPicked = tapState.downElectricalId
+      const skipObjectPick =
+        measureToolActiveRef.current ||
+        paintToolActiveRef.current ||
+        Boolean(electricalPlaceKindRef.current);
+      tapState.downElectricalId = skipObjectPick
         ? null
-        : pickEditableAtClientPoint(e.clientX, e.clientY);
+        : (pickElectricalAtClientPoint(e.clientX, e.clientY)?.itemId ?? null);
+      tapState.downPicked =
+        skipObjectPick || tapState.downElectricalId
+          ? null
+          : pickEditableAtClientPoint(e.clientX, e.clientY);
     };
 
     const onTapPointerMove = (e: PointerEvent) => {
@@ -3140,6 +3264,30 @@ export function BathroomViewport({
             });
             requestRender();
           }
+        }
+        return;
+      }
+
+      // Straight-line Tape Measure Mode: 1st click sets point A, 2nd click locks line A -> B
+      if (measureToolActiveRef.current) {
+        tapState.suppressWalkEvent = e;
+        tapState.lastTapTime = 0;
+        tapState.lastTapObjId = null;
+        tapState.lastTapElectricalId = null;
+        if (maxDrift > (relaxed ? 18 : 8)) {
+          return;
+        }
+
+        const rect = domEl.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          _ndc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+          _ndc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+          const mode = getEffectiveMeasureMode();
+          setResolvedMeasureMode((prev) => (prev === mode ? prev : mode));
+          const hit = measureRuler.pickSurfaceFromNdc(_ndc, camera, bathroom.scene, navBounds);
+          const nextSummary = measureRuler.handleClick(hit, mode, e.shiftKey, camera);
+          setMeasureSummary(nextSummary);
+          requestRender();
         }
         return;
       }
@@ -3261,6 +3409,7 @@ export function BathroomViewport({
         vrPanoModeRef.current ||
         xrPresenting ||
         paintToolActiveRef.current ||
+        measureToolActiveRef.current ||
         electricalPlaceKindRef.current ||
         electricalDragActiveRef.current
       ) {
@@ -3451,6 +3600,39 @@ export function BathroomViewport({
         electricalOrientationRef.current = nextOrient;
         onChangeElectricalOrientationRef.current(nextOrient);
         return;
+      }
+      if (measureToolActiveRef.current) {
+        if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
+          if (!lastMeasurePointerRef.current.shiftKey) {
+            lastMeasurePointerRef.current.shiftKey = true;
+            refreshMeasureHover(true);
+          }
+          return;
+        }
+        if (e.key === 'Escape') {
+          const cur = measureRuler.getSummary();
+          if (cur.hasStartPoint) {
+            e.preventDefault();
+            setMeasureSummary(measureRuler.cancelActivePoint());
+            requestRender();
+            return;
+          }
+        }
+        if (e.key === 'Backspace' || e.key === 'Delete') {
+          const cur = measureRuler.getSummary();
+          if (cur.hasStartPoint) {
+            e.preventDefault();
+            setMeasureSummary(measureRuler.cancelActivePoint());
+            requestRender();
+            return;
+          }
+          if (cur.count > 0) {
+            e.preventDefault();
+            setMeasureSummary(measureRuler.removeLastCompleted());
+            requestRender();
+            return;
+          }
+        }
       }
       if (e.key === 'Escape' && selectedElectricalIdRef.current) {
         e.preventDefault();
@@ -3764,6 +3946,46 @@ export function BathroomViewport({
         return;
       }
 
+      // Straight-line Tape Measure Mode: live surface reticle + stretching 3D distance line
+      if (measureToolActiveRef.current) {
+        if (bathroom.wallHover.clearHover()) {
+          requestRender();
+        }
+        if (
+          xrPresenting ||
+          vrPanoModeRef.current ||
+          walkState.isDragging ||
+          panoState.isDragging ||
+          e.buttons !== 0
+        ) {
+          return;
+        }
+        const now = performance.now();
+        if (now - lastWallHoverMs < 20) return;
+        lastWallHoverMs = now;
+
+        const rect = domEl.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return;
+        wallHoverNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+        wallHoverNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+
+        lastMeasurePointerRef.current = {
+          clientX: e.clientX,
+          clientY: e.clientY,
+          inside: true,
+          shiftKey: e.shiftKey,
+        };
+        const mode = getEffectiveMeasureMode();
+        setResolvedMeasureMode((prev) => (prev === mode ? prev : mode));
+        const hit = measureRuler.pickSurfaceFromNdc(wallHoverNdc, camera, bathroom.scene, navBounds);
+        const nextSummary = measureRuler.updateHover(hit, mode, e.shiftKey, camera);
+        if (nextSummary.hasStartPoint) {
+          setMeasureSummary(nextSummary);
+        }
+        requestRender();
+        return;
+      }
+
       // Paint Roller Mode: highlight & live-repaint hovered wall in real time
       if (paintToolActiveRef.current) {
         if (bathroom.wallHover.clearHover()) {
@@ -3875,6 +4097,11 @@ export function BathroomViewport({
     };
 
     const onWallHoverPointerLeave = () => {
+      if (measureToolActiveRef.current) {
+        lastMeasurePointerRef.current.inside = false;
+        measureRuler.hideReticle();
+        requestRender();
+      }
       if (electricalPlaceKindRef.current && !electricalDragActiveRef.current) {
         bathroom.electrical.setPreview(null, null);
         setActiveElectricalRuler(null);
@@ -4203,6 +4430,8 @@ export function BathroomViewport({
           needsMoreFrames = true;
         }
 
+        measureRuler.updateFrame(camera);
+
         const drawStart = performance.now();
         renderer.render(bathroom.scene, camera);
         recordFrameFps(now, drawStart);
@@ -4347,6 +4576,9 @@ export function BathroomViewport({
       vrFootprint.dispose();
       scaleAvatar.dispose();
       selectionHelper.dispose();
+      measureRuler.dispose();
+      measureRulerRef.current = null;
+      refreshMeasureHoverRef.current = null;
       walkMarkerGeo.dispose();
       walkMarkerMat.dispose();
       controls.dispose();
@@ -4396,6 +4628,27 @@ export function BathroomViewport({
     activePaintedWallRef.current = null;
     setActivePaintedWall(null);
     controllerRef.current?.wallPaint.setPreview(null, null);
+    requestRenderRef.current?.();
+  }, []);
+
+  const handleSelectMeasureMode = useCallback((mode: MeasureProjectionMode) => {
+    measureModeOverrideRef.current = mode;
+    setResolvedMeasureMode(mode);
+    refreshMeasureHoverRef.current?.();
+  }, []);
+
+  const handleClearMeasurements = useCallback(() => {
+    const summary = measureRulerRef.current?.clearAll();
+    setMeasureSummary(summary ?? { count: 0, hasStartPoint: false, active: null });
+    requestRenderRef.current?.();
+  }, []);
+
+  const handleUndoLastMeasurement = useCallback(() => {
+    const ruler = measureRulerRef.current;
+    if (!ruler) return;
+    const cur = ruler.getSummary();
+    const next = cur.hasStartPoint ? ruler.cancelActivePoint() : ruler.removeLastCompleted();
+    setMeasureSummary(next);
     requestRenderRef.current?.();
   }, []);
 
@@ -4619,7 +4872,7 @@ export function BathroomViewport({
         className={`h-full w-full touch-none ${
           isDraggingObj || activeElectricalDrag
             ? 'cursor-grabbing'
-            : electricalPlaceKind
+            : electricalPlaceKind || measureToolActive
               ? 'cursor-crosshair'
               : paintToolActive
                 ? hoveredPaintWall?.blockedReason
@@ -4645,6 +4898,136 @@ export function BathroomViewport({
           -- FPS
         </span>
       </div>
+
+      {/* Compact Top-Center Active Straight-Line Ruler ("Рулетка") Banner */}
+      {measureToolActive && !vrPanoMode && (
+        <div
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => e.stopPropagation()}
+          className="pointer-events-auto fixed top-3 left-1/2 z-30 flex max-w-[calc(100vw-24px)] -translate-x-1/2 flex-wrap items-center justify-center gap-2 border border-[#e4b468]/65 bg-[#171a19]/96 px-2.5 py-1.5 shadow-xl select-none sm:top-4 sm:flex-nowrap"
+        >
+          <svg
+            viewBox="0 0 16 16"
+            className="h-3.5 w-3.5 shrink-0 text-[#f2c97d]"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M2 4v8" />
+            <path d="M14 4v8" />
+            <path d="M2 8h12" />
+            <path d="M4.5 6L2.5 8l2 2" />
+            <path d="M11.5 6l2 2-2 2" />
+          </svg>
+          <div className="flex flex-col leading-tight">
+            <div className="flex items-center gap-1.5">
+              <span className="text-[11px] font-semibold text-[#f0efec]">
+                {measureSummary.active ? (
+                  <span className="font-mono-nums text-[#f5d68e]">
+                    {formatMeasureDistancePrimary(measureSummary.active.distanceM)}
+                  </span>
+                ) : (
+                  'Рулетка'
+                )}
+              </span>
+              {measureSummary.active && (
+                <span className="font-mono-nums text-[10px] text-[#c5d1c9]">
+                  ({Math.round(measureSummary.active.distanceM * 100)} см)
+                </span>
+              )}
+              {measureSummary.active &&
+                measureSummary.active.mode === '3d' &&
+                measureSummary.active.axisLock === 'none' &&
+                measureSummary.active.horizontalM >= 0.03 &&
+                measureSummary.active.verticalM >= 0.03 && (
+                  <span className="font-mono-nums hidden text-[10px] text-[#9eb0a4] sm:inline">
+                    · ↔ {Math.round(measureSummary.active.horizontalM * 100)} · ↕{' '}
+                    {Math.round(measureSummary.active.verticalM * 100)} см
+                  </span>
+                )}
+              {measureSummary.active && measureSummary.active.axisLock !== 'none' && (
+                <span className="text-[10px] font-medium text-[#9ce2b4]">
+                  ·{' '}
+                  {measureSummary.active.axisLock === 'y'
+                    ? 'Высота Y'
+                    : measureSummary.active.axisLock === 'x'
+                      ? 'Ось X'
+                      : 'Ось Z'}
+                </span>
+              )}
+            </div>
+            <span className="text-[9.5px] text-[#9eb0a4]">
+              {measureSummary.hasStartPoint
+                ? 'Кликните вторую точку · Shift — по осям · Esc — отмена'
+                : 'Кликните две точки для замера · перетаскивание вращает камеру'}
+            </span>
+          </div>
+
+          <div
+            className="flex shrink-0 items-center bg-[#222625] p-0.5"
+            role="group"
+            aria-label="Режим измерения"
+          >
+            <button
+              type="button"
+              onClick={() => handleSelectMeasureMode('3d')}
+              title="Прямая линия в 3D (учитывает высоту)"
+              className={`px-2 py-0.5 text-[10px] font-medium whitespace-nowrap transition-colors ${
+                resolvedMeasureMode === '3d'
+                  ? 'bg-[#e4b468] text-[#141716]'
+                  : 'text-[#a3a19a] hover:text-white'
+              }`}
+            >
+              3D
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSelectMeasureMode('horizontal')}
+              title="Горизонтальная линия по плану (игнорирует перепад высоты)"
+              className={`px-2 py-0.5 text-[10px] font-medium whitespace-nowrap transition-colors ${
+                resolvedMeasureMode === 'horizontal'
+                  ? 'bg-[#e4b468] text-[#141716]'
+                  : 'text-[#a3a19a] hover:text-white'
+              }`}
+            >
+              План
+            </button>
+          </div>
+
+          {(measureSummary.count > 0 || measureSummary.hasStartPoint) && (
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={handleUndoLastMeasurement}
+                title="Убрать последний замер (Backspace)"
+                className="border border-white/14 bg-[#222524] p-1 text-[#d1cfc8] transition-colors hover:border-white/30 hover:bg-[#2c302e] hover:text-white"
+              >
+                <RotateCcw className="h-3 w-3" />
+              </button>
+              <button
+                type="button"
+                onClick={handleClearMeasurements}
+                title="Очистить все замеры"
+                className="flex items-center gap-1 border border-white/14 bg-[#222524] px-2 py-1 text-[10.5px] font-medium text-[#d8d6cf] transition-colors hover:border-[#c97e7e]/60 hover:bg-[#322222] hover:text-[#f5c8c8]"
+              >
+                <Trash2 className="h-3 w-3" />
+                <span>Сброс</span>
+              </button>
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={() => onExitMeasureToolRef.current()}
+            className="border border-white/15 bg-[#232926] px-2 py-1 text-[10.5px] font-medium text-[#e5ebe7] transition-colors hover:border-white/30 hover:bg-[#2d3530] hover:text-white"
+          >
+            Готово
+          </button>
+        </div>
+      )}
 
       {/* Compact Top-Center Active Paint Roller Banner */}
       {paintToolActive && !vrPanoMode && (

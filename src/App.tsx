@@ -239,6 +239,7 @@ export default function App() {
   const [dimensionMode, setDimensionMode] = useState<DimensionMode>(
     bootData.demoState.dimensionMode
   );
+  const [measureToolActive, setMeasureToolActive] = useState(false);
   const [dockCollapsed, setDockCollapsed] = useState(bootData.demoState.dockCollapsed);
   const [finishMenuOpen, setFinishMenuOpen] = useState(bootData.demoState.finishMenuOpen);
   const [activeTab, setActiveTab] = useState<DesignTab>(bootData.demoState.activeTab);
@@ -355,6 +356,7 @@ export default function App() {
     setWalkMode(false);
     setVrPanoMode(false);
     setPaintToolActive(false);
+    setMeasureToolActive(false);
 
     if (!targetProject) {
       const demo = loadPersistedAppState();
@@ -910,6 +912,20 @@ export default function App() {
       const next = !prev;
       if (next) {
         setVrPanoMode(false);
+        setMeasureToolActive(false);
+        setElectricalPlaceKind(null);
+        setElectricalDragSession(null);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleToggleMeasureTool = useCallback(() => {
+    setMeasureToolActive((prev) => {
+      const next = !prev;
+      if (next) {
+        setVrPanoMode(false);
+        setPaintToolActive(false);
         setElectricalPlaceKind(null);
         setElectricalDragSession(null);
       }
@@ -975,6 +991,7 @@ export default function App() {
   const handleStartElectricalDrag = useCallback(
     (kind: ElectricalKind, startX: number, startY: number) => {
       setPaintToolActive(false);
+      setMeasureToolActive(false);
       setVrPanoMode(false);
       setElectricalPlaceKind(null);
       setElectricalDragSession({
@@ -1279,6 +1296,7 @@ export default function App() {
     setWalkMode(false);
     setViewMode('interior');
     setFinishMenuOpen(false);
+    setMeasureToolActive(false);
     setVrPanoMode(true);
     void vrActionsRef.current?.startGyroFromGesture();
   }, [vrPanoMode]);
@@ -1339,6 +1357,10 @@ export default function App() {
           setPaintToolActive(false);
           return;
         }
+        if (measureToolActive) {
+          setMeasureToolActive(false);
+          return;
+        }
         if (vrPanoMode) {
           handleToggleVrPanoMode();
           return;
@@ -1348,6 +1370,8 @@ export default function App() {
         handleToggleWalkMode();
       } else if (e.code === 'KeyV') {
         handleToggleVrPanoMode();
+      } else if (e.code === 'KeyM') {
+        handleToggleMeasureTool();
       } else if (e.code === 'KeyH') {
         setDockCollapsed((prev) => !prev);
       } else {
@@ -1365,10 +1389,12 @@ export default function App() {
     studioModal.open,
     printPlanOpen,
     paintToolActive,
+    measureToolActive,
     electricalDragSession,
     electricalPlaceKind,
     handleCloseSharePanel,
     handleSelectPreset,
+    handleToggleMeasureTool,
     handleToggleVrPanoMode,
     handleToggleWalkMode,
     shareState.status,
@@ -1444,6 +1470,8 @@ export default function App() {
         onAddElectricalItem={handleAddElectricalItem}
         onUpdateElectricalItem={handleUpdateElectricalItem}
         onDeleteElectricalItem={handleDeleteElectricalItem}
+        measureToolActive={measureToolActive}
+        onExitMeasureTool={() => setMeasureToolActive(false)}
       />
 
       <ControlDock
@@ -1487,6 +1515,8 @@ export default function App() {
         onResetDesign={handleResetDesign}
         dimensionMode={dimensionMode}
         onCycleDimensions={handleCycleDimensions}
+        measureToolActive={measureToolActive}
+        onToggleMeasureTool={handleToggleMeasureTool}
         dockCollapsed={dockCollapsed}
         onToggleDock={() => setDockCollapsed((v) => !v)}
         finishMenuOpen={finishMenuOpen}
