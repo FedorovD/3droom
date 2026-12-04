@@ -440,7 +440,126 @@ export function createBathMixer(mats: MaterialLibrary): THREE.Group {
   const hose = new THREE.Mesh(hoseGeo, mats.chromeBrushed);
 
   g.add(rosL, rosR, neckL, neckR, body, spout, leverHub, leverArm, holder, wand, hose);
-  g.position.set(ROOM.TUB_W * 0.5, 0.77, 0.002);
+  g.position.set(
+    ROOM.BATH_WATER_RED_X + ROOM.BATH_WATER_SPACING * 0.5,
+    ROOM.BATH_WATER_Y,
+    0.002
+  );
+  return g;
+}
+
+/**
+ * 2b. Bathtub Water Supply Stub-Outs (red hot & blue cold 1/2" construction test plugs)
+ *     Mounted on BackWallGroup (local Z = 0, protruding +Z over bathtub):
+ *       - Red (hot water):  X = 0.30 m (300 mm from green-tile wall X = 0)
+ *       - Blue (cold water): X = 0.45 m (150 mm center-to-center spacing)
+ *       - Height: Y = 0.77 m (190 mm above 580 mm bathtub rim)
+ */
+export function createBathWaterOutlets(mats: MaterialLibrary): THREE.Group {
+  const g = new THREE.Group();
+  g.name = 'BathWaterOutlets';
+
+  const redX = ROOM.BATH_WATER_RED_X; // 0.30 m
+  const blueX = ROOM.BATH_WATER_RED_X + ROOM.BATH_WATER_SPACING; // 0.45 m
+  const y = ROOM.BATH_WATER_Y; // 0.77 m
+
+  const tileHoleGeo = new THREE.CylinderGeometry(0.0175, 0.0175, 0.0022, 24);
+  tileHoleGeo.rotateX(Math.PI / 2);
+
+  const innerCollarGeo = new THREE.CylinderGeometry(0.0142, 0.0148, 0.007, 20);
+  innerCollarGeo.rotateX(Math.PI / 2);
+
+  const baseFlangeGeo = new THREE.CylinderGeometry(0.0138, 0.014, 0.008, 22);
+  baseFlangeGeo.rotateX(Math.PI / 2);
+
+  const barrelLen = 0.039;
+  const barrelGeo = new THREE.CylinderGeometry(0.0124, 0.0132, barrelLen, 22);
+  barrelGeo.rotateX(Math.PI / 2);
+
+  const ribGeo = new THREE.BoxGeometry(0.0018, 0.0012, barrelLen - 0.004);
+
+  const innerCoreGeo = new THREE.CylinderGeometry(0.0092, 0.0092, 0.004, 18);
+  innerCoreGeo.rotateX(Math.PI / 2);
+
+  const tipLen = 0.0095;
+  const tipArcSpan = Math.PI * 0.28;
+  const tipOuterR = 0.0124;
+  const tipInnerR = 0.0094;
+  const tabShape = new THREE.Shape();
+  tabShape.absarc(0, 0, tipOuterR, -tipArcSpan * 0.5, tipArcSpan * 0.5, false);
+  tabShape.absarc(0, 0, tipInnerR, tipArcSpan * 0.5, -tipArcSpan * 0.5, true);
+  tabShape.closePath();
+  const tipTabGeo = new THREE.ExtrudeGeometry(tabShape, {
+    depth: tipLen,
+    bevelEnabled: false,
+    curveSegments: 8,
+  });
+
+  const buildPlug = (x: number, mat: THREE.Material, name: string) => {
+    const plug = new THREE.Group();
+    plug.name = name;
+
+    // Dark recessed circular cutout hole in porcelain tile around the wall elbow
+    const hole = new THREE.Mesh(tileHoleGeo, mats.darkMetal);
+    hole.position.z = 0.0011;
+    hole.receiveShadow = true;
+    plug.add(hole);
+
+    // Subtle dark wall-elbow collar just inside tile hole
+    const collar = new THREE.Mesh(innerCollarGeo, mats.darkMetal);
+    collar.position.z = 0.0035;
+    plug.add(collar);
+
+    // Molded plastic base flange at tile face
+    const flange = new THREE.Mesh(baseFlangeGeo, mat);
+    flange.position.z = 0.006;
+    flange.castShadow = true;
+    flange.receiveShadow = true;
+    plug.add(flange);
+
+    // Tapered cylindrical plastic body (protruding ~5.6 cm total with castellated tip)
+    const barrel = new THREE.Mesh(barrelGeo, mat);
+    barrel.position.z = 0.008 + barrelLen * 0.5;
+    barrel.castShadow = true;
+    barrel.receiveShadow = true;
+    plug.add(barrel);
+
+    // 8 axial molding ribs around barrel
+    for (let i = 0; i < 8; i++) {
+      const angle = (i / 8) * Math.PI * 2;
+      const rib = new THREE.Mesh(ribGeo, mat);
+      rib.position.set(
+        Math.cos(angle) * 0.0126,
+        Math.sin(angle) * 0.0126,
+        0.008 + barrelLen * 0.5
+      );
+      rib.rotation.z = angle + Math.PI / 2;
+      plug.add(rib);
+    }
+
+    // Hollow recessed dark inner plug core visible between the 4 front notches
+    const core = new THREE.Mesh(innerCoreGeo, mats.darkMetal);
+    core.position.z = 0.008 + barrelLen - 0.001;
+    plug.add(core);
+
+    // 4 thin-walled castellated wrench-notch tabs at the front rim (matching photo)
+    for (let i = 0; i < 4; i++) {
+      const tab = new THREE.Mesh(tipTabGeo, mat);
+      tab.position.z = 0.008 + barrelLen - 0.0005;
+      tab.rotation.z = (i * Math.PI) / 2 + Math.PI / 4;
+      tab.castShadow = true;
+      tab.receiveShadow = true;
+      plug.add(tab);
+    }
+
+    plug.position.set(x, y, 0);
+    return plug;
+  };
+
+  g.add(
+    buildPlug(redX, mats.pipeRed, 'BathWaterHotRed'),
+    buildPlug(blueX, mats.pipeBlue, 'BathWaterColdBlue')
+  );
   return g;
 }
 
@@ -730,11 +849,14 @@ export function createPhotoStageDetails(mats: MaterialLibrary): THREE.Group {
   const stubGeo = new THREE.CylinderGeometry(0.014, 0.014, 0.04, 16);
   stubGeo.rotateX(Math.PI / 2);
 
-  const bathCx = ROOM.TUB_W * 0.5;
   const bathRed = new THREE.Mesh(stubGeo, mats.pipeRed);
-  bathRed.position.set(bathCx - 0.075, 0.77, 0.02);
+  bathRed.position.set(ROOM.BATH_WATER_RED_X, ROOM.BATH_WATER_Y, 0.02);
   const bathBlue = new THREE.Mesh(stubGeo, mats.pipeBlue);
-  bathBlue.position.set(bathCx + 0.075, 0.77, 0.02);
+  bathBlue.position.set(
+    ROOM.BATH_WATER_RED_X + ROOM.BATH_WATER_SPACING,
+    ROOM.BATH_WATER_Y,
+    0.02
+  );
 
   // Clean red/blue shower mixer pipe caps centered in shower zone
   const showerCx = (ROOM.SHOWER_X0 + ROOM.SHOWER_X1) * 0.5;

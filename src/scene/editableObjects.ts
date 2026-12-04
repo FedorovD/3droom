@@ -53,7 +53,6 @@ export interface EditableMeta {
 const DEFAULT_EDITABLE_LABELS: Record<string, string> = {
   bath_drain: 'Линейный трап',
   bath_tub: 'Ванна',
-  bath_mixer: 'Смеситель ванны',
   bath_vanity: 'Тумба Lauter Lea 80',
   bath_shower_screen: 'Душевая стенка MaybahGlass 48×190',
   bath_cabinet: 'Шкафчик над инсталляцией',

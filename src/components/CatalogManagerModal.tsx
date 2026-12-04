@@ -6,6 +6,8 @@ import {
   Clock,
   Cloud,
   CloudUpload,
+  Eye,
+  EyeOff,
   ImagePlus,
   Layers,
   Loader2,
@@ -20,6 +22,10 @@ import {
   EDITABLE_TYPE_META,
   EDITABLE_TYPE_ORDER,
   EditableObjectType,
+  getBuiltInLibraryProducts,
+  getBuiltInVariantOverride,
+  ObjectVariantSpec,
+  setBuiltInVariantOverride,
 } from '../scene/objectCatalog';
 import {
   checkFurniture3DHealth,
@@ -55,6 +61,9 @@ interface CatalogManagerModalProps {
   loadError: string;
   onItemsChange: (nextItems: CustomCatalogItem[]) => void;
   onPlaceInScene: (item: CustomCatalogItem) => void;
+  onPlaceVariantInScene?: (variant: ObjectVariantSpec) => void;
+  onReplaceSceneVariant?: (objectId: string, variant: ObjectVariantSpec) => void;
+  onBuiltInCatalogChange?: () => void;
   onReplaceSceneObject?: (objectId: string, item: CustomCatalogItem) => void;
   onClose: () => void;
 }
@@ -80,6 +89,30 @@ function formatDimensionsCm(dims: [number, number, number]): string {
 }
 
 const HEX_COLOR_RE = /^#[0-9a-f]{6}$/i;
+
+const BUILTIN_METAL_FINISH_PRESETS = [
+  {
+    id: 'chrome',
+    label: 'Хром',
+    hex: '#e6ebef',
+    roughness: 0.11,
+    metalness: 0.97,
+  },
+  {
+    id: 'matte_black',
+    label: 'Чёрный матовый',
+    hex: '#1c1f22',
+    roughness: 0.52,
+    metalness: 0.3,
+  },
+  {
+    id: 'brushed_brass',
+    label: 'Матовая латунь',
+    hex: '#d4a94f',
+    roughness: 0.24,
+    metalness: 0.92,
+  },
+] as const;
 
 type ColorSlotTarget =
   | { kind: 'glb' }
@@ -401,6 +434,9 @@ export function CatalogManagerModal({
   loadError,
   onItemsChange,
   onPlaceInScene,
+  onPlaceVariantInScene,
+  onReplaceSceneVariant,
+  onBuiltInCatalogChange,
   onReplaceSceneObject,
   onClose,
 }: CatalogManagerModalProps) {
@@ -425,6 +461,8 @@ export function CatalogManagerModal({
     () => new Set()
   );
   const [cardPreferredIdx, setCardPreferredIdx] = useState<Record<string, number | undefined>>({});
+  const [builtInRev, setBuiltInRev] = useState(0);
+  const [cloningBuiltInId, setCloningBuiltInId] = useState<string | null>(null);
   const [retryCountdownSec, setRetryCountdownSec] = useState<number>(0);
   const [syncProgress, setSyncProgress] = useState('');
   const [syncNotice, setSyncNotice] = useState<{
@@ -607,8 +645,26 @@ export function CatalogManagerModal({
     Boolean(syncingAllEngine) ||
     Boolean(syncingItemId) ||
     Boolean(generatingGlbItemId) ||
+    Boolean(cloningBuiltInId) ||
     syncingCloudAll ||
     Boolean(syncingCloudItemId);
+
+  const builtInProducts = useMemo(
+    () => getBuiltInLibraryProducts(false),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [builtInRev]
+  );
+
+  const hiddenBuiltInProducts = useMemo(
+    () =>
+      getBuiltInLibraryProducts(true).filter((v) =>
+        Boolean(getBuiltInVariantOverride(v.id)?.hidden)
+      ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [builtInRev]
+  );
+
+  const totalCatalogCount = items.length + builtInProducts.length;
 
   const countByType = useMemo(() => {
     const counts = new Map<EditableObjectType, number>();
@@ -616,25 +672,39 @@ export function CatalogManagerModal({
     for (const item of items) {
       counts.set(item.type, (counts.get(item.type) ?? 0) + 1);
     }
+    for (const variant of builtInProducts) {
+      counts.set(variant.type, (counts.get(variant.type) ?? 0) + 1);
+    }
     return counts;
-  }, [items]);
+  }, [items, builtInProducts]);
 
   const filteredGroups = useMemo(() => {
     const visible =
       filterType === 'all' ? items : items.filter((i) => i.type === filterType);
+    const visibleBuiltIns =
+      filterType === 'all'
+        ? builtInProducts
+        : builtInProducts.filter((v) => v.type === filterType);
     const groups: Array<{
       type: EditableObjectType;
       label: string;
       entries: CustomCatalogItem[];
+      builtInEntries: ObjectVariantSpec[];
     }> = [];
     for (const t of EDITABLE_TYPE_ORDER) {
       const entries = visible.filter((i) => i.type === t);
-      if (entries.length > 0) {
-        groups.push({ type: t, label: EDITABLE_TYPE_META[t].label, entries });
+      const builtInEntries = visibleBuiltIns.filter((v) => v.type === t);
+      if (entries.length > 0 || builtInEntries.length > 0) {
+        groups.push({
+          type: t,
+          label: EDITABLE_TYPE_META[t].label,
+          entries,
+          builtInEntries,
+        });
       }
     }
     return groups;
-  }, [items, filterType]);
+  }, [items, builtInProducts, filterType]);
 
   if (!open) return null;
 
@@ -951,6 +1021,136 @@ export function CatalogManagerModal({
       // Clicking GLB / Перегенерировать without changing the style note launches a fresh Hunyuan variation
       forceMeshRegen: isExistingGlb && !feedbackChanged,
     });
+  };
+
+  const handleResetBuiltInFinish = (variantId: string) => {
+    const existing = getBuiltInVariantOverride(variantId);
+    setBuiltInVariantOverride(variantId, null);
+    if (existing?.hidden) {
+      setBuiltInVariantOverride(variantId, { hidden: true });
+    }
+    setBuiltInRev((r) => r + 1);
+    onBuiltInCatalogChange?.();
+  };
+
+  const handleBuiltInFinishPreset = (
+    variantId: string,
+    preset: (typeof BUILTIN_METAL_FINISH_PRESETS)[number]
+  ) => {
+    if (preset.id === 'chrome') {
+      handleResetBuiltInFinish(variantId);
+      return;
+    }
+    setBuiltInVariantOverride(variantId, {
+      metalHex: preset.hex,
+      primaryHex: preset.hex,
+      metalRoughness: preset.roughness,
+      metalMetalness: preset.metalness,
+      finishLabel: preset.label,
+    });
+    setBuiltInRev((r) => r + 1);
+    onBuiltInCatalogChange?.();
+  };
+
+  const handleBuiltInCustomColor = (variantId: string, hex: string) => {
+    const cleanHex = normalizeColorHex(hex, '#e6ebef');
+    setBuiltInVariantOverride(variantId, {
+      metalHex: cleanHex,
+      primaryHex: cleanHex,
+      metalRoughness: 0.34,
+      metalMetalness: 0.65,
+      finishLabel: cleanHex.toUpperCase(),
+    });
+    setBuiltInRev((r) => r + 1);
+    onBuiltInCatalogChange?.();
+  };
+
+  const handleHideBuiltIn = (variantId: string) => {
+    setBuiltInVariantOverride(variantId, { hidden: true });
+    setBuiltInRev((r) => r + 1);
+    onBuiltInCatalogChange?.();
+  };
+
+  const handleRestoreAllHiddenBuiltIns = () => {
+    for (const variant of hiddenBuiltInProducts) {
+      setBuiltInVariantOverride(variant.id, { hidden: false });
+    }
+    setBuiltInRev((r) => r + 1);
+    onBuiltInCatalogChange?.();
+  };
+
+  const handleCloneBuiltInToGlb = async (variant: ObjectVariantSpec) => {
+    if (anyBusy || deletingId || retryCountdownSec > 0) return;
+    const urls =
+      variant.galleryPhotos && variant.galleryPhotos.length > 0
+        ? variant.galleryPhotos
+        : variant.thumbnailUrl
+          ? [variant.thumbnailUrl]
+          : [];
+    if (urls.length === 0) {
+      setSyncNotice({
+        kind: 'error',
+        text: 'У встроенного предмета нет исходных фото для генерации GLB.',
+      });
+      return;
+    }
+
+    setCloningBuiltInId(variant.id);
+    setSyncNotice(null);
+    try {
+      const compressedPhotos: { photoDataUrl: string; thumbnailDataUrl: string }[] = [];
+      for (let i = 0; i < urls.length; i++) {
+        const res = await fetch(urls[i]);
+        if (!res.ok) continue;
+        const blob = await res.blob();
+        const ext = blob.type.includes('png') ? 'png' : 'jpg';
+        const file = new File([blob], `${variant.id}_${i}.${ext}`, {
+          type: blob.type || 'image/png',
+        });
+        const compressed = await compressCatalogPhoto(file);
+        compressedPhotos.push(compressed);
+      }
+
+      if (compressedPhotos.length === 0) {
+        setSyncNotice({
+          kind: 'error',
+          text: 'Не удалось загрузить фото предмета для генерации GLB.',
+        });
+        return;
+      }
+
+      const rawPref = cardPreferredIdx[variant.id];
+      const prefIdx =
+        typeof rawPref === 'number' && rawPref >= 0 && rawPref < compressedPhotos.length
+          ? rawPref
+          : 0;
+      const primaryThumb =
+        compressedPhotos[prefIdx]?.thumbnailDataUrl ||
+        compressedPhotos[0].thumbnailDataUrl ||
+        (await generateThumbnailFromDataUrl(compressedPhotos[0].photoDataUrl));
+
+      const created = await createCustomCatalogItem({
+        type: variant.type,
+        title: `${variant.label} (GLB)`,
+        specsText: variant.specsText ?? variant.subtitle,
+        photos: compressedPhotos.map((p) => p.photoDataUrl),
+        thumbnailUrl: primaryThumb,
+        preferredPhotoIndex: prefIdx,
+      });
+
+      const nextList = [created, ...items];
+      latestItemsRef.current = nextList;
+      onItemsChange(nextList);
+
+      await runGlbGenerationForItem(created, nextList, prefIdx, null);
+    } catch {
+      setSyncNotice({
+        kind: 'error',
+        text: 'Не удалось создать GLB-копию встроенного предмета.',
+      });
+    } finally {
+      setCloningBuiltInId(null);
+    }
   };
 
   const handleBatchGeneratePending = async (engine: GenerationEngine) => {
@@ -1683,11 +1883,24 @@ export function CatalogManagerModal({
             <div className="shrink-0 border-b border-white/10 bg-[#161918] px-3.5 py-2.5">
               <div className="mb-2 flex items-center justify-between gap-2 text-[10.5px]">
                 <span className="font-semibold tracking-wide text-[#aebcb2] uppercase">
-                  Все типы ({EDITABLE_TYPE_ORDER.length}) · Предметов: {items.length}
+                  Все типы ({EDITABLE_TYPE_ORDER.length}) · Предметов: {totalCatalogCount}
                 </span>
-                <span className="text-[#8d9d92]">
-                  В 3D: {syncedCount} · Ожидают: {unsyncedItems.length}
-                </span>
+                <div className="flex items-center gap-2">
+                  {hiddenBuiltInProducts.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleRestoreAllHiddenBuiltIns}
+                      className="inline-flex items-center gap-1 border border-white/15 bg-[#1b201e] px-1.5 py-0.5 text-[9.5px] font-medium text-[#b9cfc0] transition-colors hover:border-[#7a9181] hover:text-white"
+                      title="Вернуть скрытые эталонные модели обратно в список"
+                    >
+                      <Eye className="h-2.5 w-2.5" />
+                      <span>Скрытые ({hiddenBuiltInProducts.length})</span>
+                    </button>
+                  )}
+                  <span className="text-[#8d9d92]">
+                    В 3D: {syncedCount + builtInProducts.length} · Ожидают: {unsyncedItems.length}
+                  </span>
+                </div>
               </div>
               <div className="flex flex-wrap gap-1">
                 <button
@@ -1699,7 +1912,7 @@ export function CatalogManagerModal({
                       : 'border-white/10 bg-[#1b1f1d] text-[#a9a79f] hover:border-white/25 hover:text-white'
                   }`}
                 >
-                  Все ({items.length})
+                  Все ({totalCatalogCount})
                 </button>
                 {EDITABLE_TYPE_ORDER.map((t) => {
                   const count = countByType.get(t) ?? 0;
@@ -1756,11 +1969,254 @@ export function CatalogManagerModal({
                           {grp.label}
                         </h4>
                         <span className="font-mono-nums text-[10px] text-[#7e8781]">
-                          {grp.entries.length}
+                          {grp.entries.length + grp.builtInEntries.length}
                         </span>
                       </div>
 
                       <div className="space-y-2">
+                        {grp.builtInEntries.map((variant) => {
+                          const photos =
+                            variant.galleryPhotos && variant.galleryPhotos.length > 0
+                              ? variant.galleryPhotos
+                              : variant.thumbnailUrl
+                                ? [variant.thumbnailUrl]
+                                : [];
+                          const activePhotoIdx = cardPreferredIdx[variant.id] ?? 0;
+                          const mainPhoto = photos[activePhotoIdx] ?? photos[0] ?? '';
+                          const override = getBuiltInVariantOverride(variant.id);
+                          const hasCustomFinish = Boolean(
+                            override && (override.metalHex || override.primaryHex)
+                          );
+                          const activeHex = normalizeColorHex(variant.metalHex, '#e6ebef');
+                          const isCloning = cloningBuiltInId === variant.id;
+                          const canReplaceTarget = Boolean(
+                            targetSceneObject &&
+                              targetSceneObject.type === variant.type &&
+                              onReplaceSceneVariant
+                          );
+
+                          return (
+                            <article
+                              key={variant.id}
+                              className="flex flex-col border border-white/10 bg-[#191d1b] transition-colors"
+                            >
+                              <div className="flex flex-col gap-2.5 p-2.5 sm:flex-row">
+                                {/* Thumbnail + photo strip (identical geometry to custom catalog cards) */}
+                                <div className="flex shrink-0 flex-col gap-1 sm:w-[114px]">
+                                  <div className="relative h-24 w-full overflow-hidden border border-white/12 bg-white sm:h-[78px]">
+                                    {mainPhoto && (
+                                      <img
+                                        src={mainPhoto}
+                                        alt={variant.label}
+                                        className="h-full w-full object-contain p-1"
+                                      />
+                                    )}
+                                    {photos.length > 1 && (
+                                      <span className="font-mono-nums absolute right-1 bottom-1 bg-black/80 px-1.5 py-0.5 text-[9.5px] font-medium text-[#e4e2db]">
+                                        {photos.length} фото
+                                      </span>
+                                    )}
+                                  </div>
+                                  {photos.length > 1 && (
+                                    <div className="grid grid-cols-4 gap-0.5">
+                                      {photos.map((pUrl, pIdx) => {
+                                        const isFront = cardPreferredIdx[variant.id] === pIdx;
+                                        return (
+                                          <button
+                                            key={pIdx}
+                                            type="button"
+                                            disabled={anyBusy}
+                                            onClick={() =>
+                                              setCardPreferredIdx((prev) => ({
+                                                ...prev,
+                                                [variant.id]: isFront ? undefined : pIdx,
+                                              }))
+                                            }
+                                            className={`relative aspect-square overflow-hidden border bg-white ${
+                                              isFront
+                                                ? 'border-[#89b597]'
+                                                : 'border-white/10 opacity-80 hover:opacity-100'
+                                            }`}
+                                            title={
+                                              isFront
+                                                ? `Фото ${pIdx + 1} выбрано фронтальным (клик — снять)`
+                                                : `Просмотреть / сделать фото ${pIdx + 1} фронтальным для GLB`
+                                            }
+                                          >
+                                            <img
+                                              src={pUrl}
+                                              alt={`Ракурс ${pIdx + 1}`}
+                                              className="h-full w-full object-contain p-0.5"
+                                            />
+                                            {isFront && (
+                                              <span className="absolute inset-x-0 bottom-0 bg-[#1a2d21]/90 text-center text-[7px] font-bold text-[#b8e2c5]">
+                                                ФР
+                                              </span>
+                                            )}
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                  )}
+                                </div>
+
+                                {/* Content (1:1 unified layout with custom items) */}
+                                <div className="flex min-w-0 flex-1 flex-col justify-between gap-1.5">
+                                  <div>
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                      <h5 className="truncate text-xs font-semibold text-[#f2f1ec]">
+                                        {variant.label}
+                                      </h5>
+
+                                      {isCloning ? (
+                                        <span className="flex items-center gap-1 text-[10px] font-semibold text-[#c0e4ca]">
+                                          <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                                          Генерация GLB…
+                                        </span>
+                                      ) : (
+                                        <span
+                                          className="flex items-center gap-1 text-[10px] font-semibold text-[#9fd0ae]"
+                                          title="Встроенная эталонная 3D-модель с точными инженерными размерами"
+                                        >
+                                          <Layers className="h-2.5 w-2.5" />
+                                          Эталон · В 3D
+                                        </span>
+                                      )}
+                                    </div>
+
+                                    {variant.specsText && (
+                                      <p className="mt-1 line-clamp-2 text-[11px] leading-snug text-[#aaa9a1]">
+                                        {variant.specsText}
+                                      </p>
+                                    )}
+                                  </div>
+
+                                  {/* Finish/Color Swatches + Unified Dimensions + Actions */}
+                                  <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                                    <div className="flex min-w-0 items-center gap-2">
+                                      <div className="flex shrink-0 items-center gap-1">
+                                        {BUILTIN_METAL_FINISH_PRESETS.map((preset) => {
+                                          const isActive =
+                                            preset.id === 'chrome'
+                                              ? !hasCustomFinish
+                                              : activeHex === preset.hex;
+                                          return (
+                                            <button
+                                              key={preset.id}
+                                              type="button"
+                                              disabled={anyBusy}
+                                              onClick={() =>
+                                                handleBuiltInFinishPreset(variant.id, preset)
+                                              }
+                                              className={`h-[18px] w-[18px] shrink-0 border transition-transform hover:scale-105 ${
+                                                isActive
+                                                  ? 'border-white ring-1 ring-[#89b597]'
+                                                  : 'border-white/25 hover:border-white/80'
+                                              }`}
+                                              style={{ backgroundColor: preset.hex }}
+                                              title={`Отделка: ${preset.label}`}
+                                              aria-label={`${preset.label} (${variant.label})`}
+                                            />
+                                          );
+                                        })}
+                                        <label
+                                          className="relative h-[18px] w-[18px] shrink-0 cursor-pointer border border-white/25 transition-transform hover:scale-105 hover:border-white/80 focus-within:border-white"
+                                          style={{ backgroundColor: activeHex }}
+                                          title={`Свой цвет: ${activeHex.toUpperCase()} — кликните, чтобы выбрать оттенок`}
+                                        >
+                                          <input
+                                            type="color"
+                                            value={activeHex}
+                                            disabled={anyBusy}
+                                            onChange={(e) =>
+                                              handleBuiltInCustomColor(variant.id, e.target.value)
+                                            }
+                                            aria-label={`Свой цвет (${variant.label})`}
+                                            className="absolute inset-0 h-full w-full cursor-pointer opacity-0 disabled:cursor-not-allowed"
+                                          />
+                                        </label>
+                                        {hasCustomFinish && (
+                                          <button
+                                            type="button"
+                                            onClick={() => handleResetBuiltInFinish(variant.id)}
+                                            disabled={anyBusy}
+                                            className="flex h-[18px] w-[18px] shrink-0 items-center justify-center border border-white/15 bg-[#1e2220] text-[#b4c2b8] transition-colors hover:border-white/45 hover:text-white disabled:opacity-45"
+                                            title="Сбросить отделку к исходному хрому"
+                                            aria-label={`Сбросить отделку для ${variant.label}`}
+                                          >
+                                            <RotateCcw className="h-2.5 w-2.5" />
+                                          </button>
+                                        )}
+                                      </div>
+
+                                      {variant.dimensionsM && (
+                                        <span className="font-mono-nums shrink-0 border border-white/10 bg-[#202422] px-1.5 py-0.5 text-[9.5px] text-[#bfd1c4]">
+                                          {formatDimensionsCm(variant.dimensionsM)}
+                                        </span>
+                                      )}
+                                      <span className="truncate text-[10px] text-[#8d9d92]">
+                                        {variant.subtitle}
+                                      </span>
+                                    </div>
+
+                                    <div className="flex shrink-0 flex-wrap items-center gap-1">
+                                      {canReplaceTarget && targetSceneObject && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            onReplaceSceneVariant?.(targetSceneObject.id, variant)
+                                          }
+                                          disabled={anyBusy}
+                                          className="flex items-center gap-1 whitespace-nowrap border border-[#96bfa3] bg-[#2a4233] px-2 py-1 text-[10px] font-semibold text-white transition-colors hover:bg-[#355541] disabled:opacity-45"
+                                          title={`Заменить выбранный предмет «${targetSceneObject.label}»`}
+                                        >
+                                          <Check className="h-2.5 w-2.5" />
+                                          <span>Заменить</span>
+                                        </button>
+                                      )}
+                                      {onPlaceVariantInScene && (
+                                        <button
+                                          type="button"
+                                          onClick={() => onPlaceVariantInScene(variant)}
+                                          disabled={anyBusy}
+                                          className="flex items-center gap-1 whitespace-nowrap border border-[#73917c] bg-[#223228] px-2 py-1 text-[10px] font-medium text-[#e4f1e8] transition-colors hover:border-[#95b89f] hover:bg-[#2c4234] hover:text-white disabled:opacity-45"
+                                          title="Установить этот предмет в 3D-интерьер"
+                                        >
+                                          <Plus className="h-2.5 w-2.5" />
+                                          <span>В интерьер</span>
+                                        </button>
+                                      )}
+                                      <button
+                                        type="button"
+                                        onClick={() => void handleCloneBuiltInToGlb(variant)}
+                                        disabled={anyBusy}
+                                        className="flex items-center gap-1 whitespace-nowrap border border-white/12 bg-[#202422] px-2 py-1 text-[10px] font-medium text-[#c9d3cc] transition-colors hover:border-[#7a9181] hover:bg-[#26312a] hover:text-white disabled:opacity-45"
+                                        title="Создать пользовательскую GLB-копию по этим фото (можно будет править и перегенерировать)"
+                                      >
+                                        {isCloning ? (
+                                          <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                                        ) : (
+                                          <Box className="h-2.5 w-2.5" />
+                                        )}
+                                        <span>GLB</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleHideBuiltIn(variant.id)}
+                                        disabled={anyBusy}
+                                        className="flex items-center justify-center border border-[#7c4848]/55 bg-[#2a1a1a] px-1.5 py-1 text-[#d79b9b] transition-colors hover:border-[#b06060] hover:bg-[#3a2020] hover:text-[#ffd6d6] disabled:opacity-45"
+                                        title="Скрыть встроенный предмет из списка (можно вернуть кнопкой «Скрытые»)"
+                                        aria-label={`Скрыть ${variant.label}`}
+                                      >
+                                        <EyeOff className="h-3 w-3" />
+                                      </button>
+                                    </div>
+                                  </div>
+                                </div>
+                              </div>
+                            </article>
+                          );
+                        })}
                         {grp.entries.map((item) => {
                           const isGeminiBusy = syncingItemId === item.id;
                           const isGlbBusy = generatingGlbItemId === item.id;

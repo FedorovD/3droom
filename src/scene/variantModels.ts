@@ -2525,6 +2525,12 @@ function buildApplianceOrFixtureFallback(
     return;
   }
 
+  // 5b. Dedicated Lauter Velvet 21СК6696С wall-mounted bath mixer (244 x 206 mm, 188 mm spout reach, 150 mm inlets)
+  if (spec.id === 'bath_lauter_velvet_21ck6696c') {
+    buildLauterVelvetMixerModel(g, bundle, ownedMaterials);
+    return;
+  }
+
   // 6. Bathroom vanity / sink cabinet
   if (spec.type === 'bath_fixtures') {
     const legH = Math.min(0.14, h * 0.16);
@@ -2647,6 +2653,207 @@ function buildApplianceOrFixtureFallback(
 }
 
 /**
+ * Bespoke architectural 3D model of the wall-mounted Lauter Velvet 21СК6696С chrome bath mixer:
+ *   - Total width: 244 mm (x = -0.108 .. +0.136 around midpoint of 150 mm wall inlets)
+ *   - Total depth from wall: 206 mm (z = 0.000 .. +0.206, wall backplate at z = 0)
+ *   - Spout reach to aerator: 188 mm (z = 0.188), flat-topped left-mounted blade spout
+ *   - Wall rosette spacing: 150 mm (x = -0.075 hot left, x = +0.075 cold right), axis at y = 0.055
+ */
+function buildLauterVelvetMixerModel(
+  g: THREE.Group,
+  bundle: VariantMaterialBundle,
+  ownedMaterials: THREE.Material[]
+): void {
+  const chromeMat = bundle.metal;
+  const darkSeamMat = createDarkRevealMat();
+  const aeratorMeshMat = new THREE.MeshStandardMaterial({
+    color: 0x3b4044,
+    roughness: 0.55,
+    metalness: 0.55,
+  });
+  ownedMaterials.push(darkSeamMat, aeratorMeshMat);
+
+  const axisY = 0.055; // Rosette & barrel centerline height above local y = 0 (bottom G1/2" tip clears y >= 0.008)
+  const barrelZ = 0.074; // Horizontal barrel axis distance from wall plane (z = 0)
+  const barrelR = 0.021; // Ø 42 mm cylindrical body
+
+  // 1) Twin conical wall escutcheon rosettes + hex union nuts + rear connector necks (exact 150 mm c/c)
+  const rosettePts = [
+    new THREE.Vector2(0.034, 0.0),
+    new THREE.Vector2(0.034, 0.003),
+    new THREE.Vector2(0.0285, 0.011),
+    new THREE.Vector2(0.0215, 0.02),
+    new THREE.Vector2(0.0156, 0.027),
+    new THREE.Vector2(0.013, 0.027),
+  ];
+  const rosetteGeo = new THREE.LatheGeometry(rosettePts, 32);
+  rosetteGeo.rotateX(Math.PI / 2);
+
+  const gasketGeo = new THREE.CylinderGeometry(0.0338, 0.0338, 0.0014, 28);
+  gasketGeo.rotateX(Math.PI / 2);
+
+  const hexNutGeo = new THREE.CylinderGeometry(0.0174, 0.0174, 0.0165, 6);
+  hexNutGeo.rotateX(Math.PI / 2);
+
+  const neckGeo = new THREE.CylinderGeometry(0.0128, 0.0132, 0.032, 20);
+  neckGeo.rotateX(Math.PI / 2);
+
+  for (const sx of [-0.075, 0.075]) {
+    const gasket = new THREE.Mesh(gasketGeo, darkSeamMat);
+    gasket.position.set(sx, axisY, 0.0007);
+    g.add(gasket);
+
+    const ros = new THREE.Mesh(rosetteGeo, chromeMat);
+    ros.position.set(sx, axisY, 0.0);
+    ros.castShadow = true;
+    ros.receiveShadow = true;
+    g.add(ros);
+
+    const nut = new THREE.Mesh(hexNutGeo, chromeMat);
+    nut.position.set(sx, axisY, 0.0345);
+    nut.rotation.z = Math.PI / 6;
+    nut.castShadow = true;
+    nut.receiveShadow = true;
+    g.add(nut);
+
+    const neck = new THREE.Mesh(neckGeo, chromeMat);
+    neck.position.set(sx, axisY, 0.056);
+    neck.castShadow = true;
+    g.add(neck);
+  }
+
+  // 2) Main horizontal cylindrical body (x = -0.105 .. +0.095 -> 200 mm)
+  const mainBodyLen = 0.2;
+  const mainBodyMidX = -0.005;
+  const mainBodyGeo = new THREE.CylinderGeometry(barrelR, barrelR, mainBodyLen, 32);
+  mainBodyGeo.rotateZ(Math.PI / 2);
+  const mainBody = new THREE.Mesh(mainBodyGeo, chromeMat);
+  mainBody.position.set(mainBodyMidX, axisY, barrelZ);
+  mainBody.castShadow = true;
+  mainBody.receiveShadow = true;
+  g.add(mainBody);
+
+  // Flush recessed circular chrome end disc on left cap (x = -0.108)
+  const leftGrooveGeo = new THREE.CylinderGeometry(0.0188, 0.0188, 0.0018, 28);
+  leftGrooveGeo.rotateZ(Math.PI / 2);
+  const leftGroove = new THREE.Mesh(leftGrooveGeo, darkSeamMat);
+  leftGroove.position.set(-0.1054, axisY, barrelZ);
+  g.add(leftGroove);
+
+  const leftCapGeo = new THREE.CylinderGeometry(0.0176, 0.0182, 0.0028, 28);
+  leftCapGeo.rotateZ(Math.PI / 2);
+  const leftCap = new THREE.Mesh(leftCapGeo, chromeMat);
+  leftCap.position.set(-0.1066, axisY, barrelZ);
+  leftCap.castShadow = true;
+  g.add(leftCap);
+
+  // 3) Right rotating cartridge sleeve & ultra-slim flat side lever (extends to x = +0.136 -> total width 244 mm!)
+  const seamGeo = new THREE.CylinderGeometry(barrelR - 0.0005, barrelR - 0.0005, 0.002, 28);
+  seamGeo.rotateZ(Math.PI / 2);
+  const seam = new THREE.Mesh(seamGeo, darkSeamMat);
+  seam.position.set(0.0956, axisY, barrelZ);
+  g.add(seam);
+
+  const capLen = 0.0395;
+  const handleCapGeo = new THREE.CylinderGeometry(barrelR, barrelR, capLen, 32);
+  handleCapGeo.rotateZ(Math.PI / 2);
+  const handleCap = new THREE.Mesh(handleCapGeo, chromeMat);
+  handleCap.position.set(0.0965 + capLen * 0.5, axisY, barrelZ);
+  handleCap.castShadow = true;
+  handleCap.receiveShadow = true;
+  g.add(handleCap);
+
+  // Minimalist flat-blade side paddle lever projecting forward (+Z) on right end
+  const leverLen = 0.072;
+  const leverGeo = new RoundedBoxGeometry(0.0105, 0.0056, leverLen, 3, 0.0022);
+  const lever = new THREE.Mesh(leverGeo, chromeMat);
+  lever.position.set(0.1235, axisY - 0.002, barrelZ + 0.014 + leverLen * 0.5);
+  lever.rotation.x = 0.04;
+  lever.castShadow = true;
+  lever.receiveShadow = true;
+  g.add(lever);
+
+  // 4) Sculpted flat-topped architectural left-mounted spout (reach 188 mm to aerator, total 206 mm from wall)
+  const spoutX = -0.078; // Positioned cleanly on the left over the hot inlet, matching both product photos
+  const spoutW = 0.035;
+  const spoutShape = new THREE.Shape();
+  // Profile in (Z, Y) plane: z runs horizontally, y runs vertically
+  spoutShape.moveTo(barrelZ - 0.002, axisY + barrelR); // Flush tangent with top of cylindrical barrel
+  spoutShape.lineTo(0.204, axisY + barrelR - 0.003); // Razor-flat gently pitched top deck out to tip
+  spoutShape.quadraticCurveTo(0.2065, axisY + barrelR - 0.0035, 0.206, axisY + barrelR - 0.0085); // Crisp rounded nose
+  spoutShape.lineTo(0.205, axisY + 0.0085); // Slim 10 mm tip thickness
+  spoutShape.lineTo(0.145, axisY + 0.0075); // Clean flat underside of blade
+  spoutShape.quadraticCurveTo(0.106, axisY + 0.006, 0.091, axisY - 0.015); // Smooth swept fillet into barrel underside
+  spoutShape.lineTo(barrelZ, axisY - 0.015);
+  spoutShape.closePath();
+
+  const spoutGeo = new THREE.ExtrudeGeometry(spoutShape, {
+    depth: spoutW,
+    bevelEnabled: true,
+    bevelThickness: 0.0018,
+    bevelSize: 0.0016,
+    bevelSegments: 3,
+    curveSegments: 16,
+  });
+  // ExtrudeGeometry builds shape in (X=z, Y=y) and extrudes along +Z=width; rotate so shape X -> +Z, extrude Z -> +X
+  spoutGeo.translate(0, 0, -spoutW * 0.5);
+  spoutGeo.rotateY(-Math.PI / 2);
+  const spoutMesh = new THREE.Mesh(spoutGeo, chromeMat);
+  spoutMesh.position.set(spoutX, 0, 0);
+  spoutMesh.castShadow = true;
+  spoutMesh.receiveShadow = true;
+  g.add(spoutMesh);
+
+  // Recessed circular aerator collar & mesh nozzle centered at exact 188 mm reach (z = 0.188)
+  const aeratorHousing = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.0145, 0.0115, 0.0095, 24),
+    chromeMat
+  );
+  aeratorHousing.position.set(spoutX, axisY + 0.0035, 0.188);
+  aeratorHousing.castShadow = true;
+  g.add(aeratorHousing);
+
+  const aeratorMesh = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.0102, 0.0102, 0.002, 20),
+    aeratorMeshMat
+  );
+  aeratorMesh.position.set(spoutX, axisY - 0.0015, 0.188);
+  g.add(aeratorMesh);
+
+  // 5) Bottom G1/2" threaded shower hose outlet under left-center of barrel (x = -0.036, z = 0.074)
+  const hoseX = -0.036;
+  const hoseNeck = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.0138, 0.0124, 0.009, 20),
+    chromeMat
+  );
+  hoseNeck.position.set(hoseX, axisY - barrelR - 0.002, barrelZ);
+  g.add(hoseNeck);
+
+  const threadBarrel = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.0104, 0.0104, 0.015, 22),
+    chromeMat
+  );
+  threadBarrel.position.set(hoseX, axisY - barrelR - 0.013, barrelZ);
+  threadBarrel.castShadow = true;
+  g.add(threadBarrel);
+
+  const threadRingGeo = new THREE.TorusGeometry(0.0105, 0.00075, 6, 20);
+  threadRingGeo.rotateX(Math.PI / 2);
+  for (let i = 0; i < 5; i++) {
+    const ring = new THREE.Mesh(threadRingGeo, chromeMat);
+    ring.position.set(hoseX, axisY - barrelR - 0.0085 - i * 0.0024, barrelZ);
+    g.add(ring);
+  }
+
+  const hoseBore = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.0072, 0.0072, 0.002, 16),
+    darkSeamMat
+  );
+  hoseBore.position.set(hoseX, axisY - barrelR - 0.0205, barrelZ);
+  g.add(hoseBore);
+}
+
+/**
  * Disposes all geometries and any locally owned materials inside a procedural variant model group.
  */
 export function disposeVariantModelGroup(group: THREE.Object3D): void {
@@ -2677,7 +2884,14 @@ export function buildVariantReplacementModel(
 ): { group: THREE.Group; pivotLocal: THREE.Vector3 } | null {
   const hasCustomParts = Array.isArray(spec.parts) && spec.parts.length >= 2;
   const shape = inferShapeSpecForVariant(spec);
-  if (!hasCustomParts && !shape && !spec.isCustom) return null;
+  if (
+    !hasCustomParts &&
+    !shape &&
+    !spec.isCustom &&
+    spec.id !== 'bath_lauter_velvet_21ck6696c'
+  ) {
+    return null;
+  }
 
   const placement = getSlotPlacement(objectId);
   const origSize = new THREE.Vector3();
@@ -2739,6 +2953,8 @@ export function buildVariantReplacementModel(
     buildLightingModel(modelGroup, targetW, targetH, targetD, shape, bundle, spec);
   } else if ((spec.type === 'art' || spec.type === 'mirror') && shape) {
     buildArtModel(modelGroup, targetW, targetH, shape, bundle, ownedMaterials, spec.type === 'mirror');
+  } else if (spec.id === 'bath_lauter_velvet_21ck6696c') {
+    buildLauterVelvetMixerModel(modelGroup, bundle, ownedMaterials);
   } else if (
     spec.isCustom &&
     (spec.type === 'bath_fixtures' || spec.type === 'kitchen' || spec.type === 'media_decor' || spec.type === 'decor')

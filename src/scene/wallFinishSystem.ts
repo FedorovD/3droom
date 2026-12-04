@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { CeilingStyleId, WALL_FINISHES, WallFinishId, WallFinishOption } from './designCatalog';
-import { APT } from './dimensions';
+import { APT, ROOM } from './dimensions';
 import { MaterialLibrary } from './textures';
 import { mergeStaticMeshes } from './mergeStaticMeshes';
 
@@ -217,7 +217,7 @@ export function buildWallFinishSystem(
   livTvAccent.receiveShadow = true;
   accentLivingGroup.add(livTvAccent);
 
-  // Bedroom Headboard Wall (North face of walk-in closet partition, Z = 5.45)
+  // Bedroom Headboard Wall (North face of walk-in closet partition, Z = 5.45) + header over closet opening
   const closetNorthZ = APT.BED_CLOSET_Z - APT.THIN_T * 0.5;
   const bedHeadAccent = new THREE.Mesh(
     new THREE.PlaneGeometry(APT.BED_CLOSET_W, H),
@@ -226,7 +226,21 @@ export function buildWallFinishSystem(
   bedHeadAccent.rotation.y = Math.PI;
   bedHeadAccent.position.set((APT.X0 + APT.BED_CLOSET_X1) * 0.5, H * 0.5, closetNorthZ - 0.0025);
   bedHeadAccent.receiveShadow = true;
-  accentBedroomGroup.add(bedHeadAccent);
+
+  const closetHeaderW = Math.max(0.05, APT.X1 - APT.BED_CLOSET_X1);
+  const closetHeaderH = Math.max(0.05, H - ROOM.DOOR_H);
+  const bedClosetHeaderAccent = new THREE.Mesh(
+    new THREE.PlaneGeometry(closetHeaderW, closetHeaderH),
+    accentWallMat
+  );
+  bedClosetHeaderAccent.rotation.y = Math.PI;
+  bedClosetHeaderAccent.position.set(
+    (APT.BED_CLOSET_X1 + APT.X1) * 0.5,
+    ROOM.DOOR_H + closetHeaderH * 0.5,
+    closetNorthZ - 0.0025
+  );
+  bedClosetHeaderAccent.receiveShadow = true;
+  accentBedroomGroup.add(bedHeadAccent, bedClosetHeaderAccent);
 
   targets.interiorWalls.add(accentLivingGroup, accentBedroomGroup);
 

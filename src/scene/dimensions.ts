@@ -116,6 +116,12 @@ export const ROOM = {
   TUB_H: 0.58,
   TUB_RIM_W: 0.06,
 
+  // Bathtub water supply stub-outs on BackWallGroup (local Z = 0, measured from green-tile wall X = 0):
+  // Red (hot) at 300 mm from wall, 150 mm center-to-center -> Blue (cold) at 450 mm
+  BATH_WATER_RED_X: 0.3,
+  BATH_WATER_SPACING: 0.15,
+  BATH_WATER_Y: 0.77,
+
   NICHE_X0: 0.16,
   NICHE_X1: 0.56,
   NICHE_Y0: 1.06,

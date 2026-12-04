@@ -623,34 +623,57 @@ function buildWallCutoutGeometry(
   const holeOpenings = openings.filter((o) => o.bottomY > 0.025);
 
   const shape = new THREE.Shape();
-  shape.moveTo(0, 0);
-
+  let started = false;
   let cursorU = 0;
+
   for (const op of floorOpenings) {
     const a = Math.max(cursorU, op.u0);
     const b = Math.min(length, op.u1);
     if (b - a < 0.04) continue;
     const topY = Math.min(height - 0.005, op.topY);
-    if (a > cursorU + 0.002) {
+    const touchesStart = !started && a <= 0.002;
+    const touchesEnd = b >= length - 0.002;
+
+    if (!started) {
+      if (touchesStart) {
+        shape.moveTo(0, topY);
+      } else {
+        shape.moveTo(0, 0);
+        shape.lineTo(a, 0);
+      }
+      started = true;
+    } else if (a > cursorU + 0.002) {
       shape.lineTo(a, 0);
     }
+
     if (op.cornerRadius > 0.02 && topY > op.cornerRadius + 0.05) {
       const r = Math.min(op.cornerRadius, (b - a) * 0.48, topY - 0.02);
       const springY = topY - r;
-      shape.lineTo(a, springY);
-      shape.absarc(a + r, springY, r, Math.PI, Math.PI * 0.5, true);
-      shape.lineTo(b - r, topY);
-      shape.absarc(b - r, springY, r, Math.PI * 0.5, 0, true);
-      shape.lineTo(b, 0);
+      if (!touchesStart) {
+        shape.lineTo(a, springY);
+        shape.absarc(a + r, springY, r, Math.PI, Math.PI * 0.5, true);
+      }
+      shape.lineTo(touchesEnd ? b : b - r, topY);
+      if (!touchesEnd) {
+        shape.absarc(b - r, springY, r, Math.PI * 0.5, 0, true);
+        shape.lineTo(b, 0);
+      }
     } else {
-      shape.lineTo(a, topY);
+      if (!touchesStart) {
+        shape.lineTo(a, topY);
+      }
       shape.lineTo(b, topY);
-      shape.lineTo(b, 0);
+      if (!touchesEnd) {
+        shape.lineTo(b, 0);
+      }
     }
     cursorU = b;
   }
 
-  if (cursorU < length - 0.002) {
+  if (!started) {
+    shape.moveTo(0, 0);
+    shape.lineTo(length, 0);
+  } else if (cursorU < length - 0.002) {
     shape.lineTo(length, 0);
   }
   shape.lineTo(length, height);

@@ -23,7 +23,7 @@ import { disposeVariantModelGroup } from './variantModels';
 import { createObjectVariantMaterialCache } from './objectCatalog';
 import {
   applyWorldBoxUVs,
-  createBathMixer,
+  createBathWaterOutlets,
   createBathtubAssembly,
   createCeilingDownlights,
   createInstallationCabinet,
@@ -355,8 +355,9 @@ export function buildBathroomScene(
 
   backWallGroup.add(terrazzoLeftMesh, terrazzoRightMesh);
 
-  const bathMixer = markEditable(createBathMixer(mats), 'bath_mixer', 'Смеситель ванны', 'xyz');
-  backWallGroup.add(bathMixer);
+  // Bathtub water supply stub-outs: red (hot) at 300 mm from green-tile wall, blue (cold) at 450 mm (150 mm c/c)
+  const bathWaterOutlets = createBathWaterOutlets(mats);
+  backWallGroup.add(bathWaterOutlets);
 
   // Wall-hung Lauter Lea 80 vanity (80 x 45.5 x 50.5 cm, grey-green semi-matte) on Terrazzo wall at Y = 90 cm
   const vanityUnit = markEditable(createLauterLeaVanity(mats), 'bath_vanity', 'Тумба Lauter Lea 80', 'xyz');
@@ -918,6 +919,23 @@ export function buildBathroomScene(
       ...callbacks,
       isDisposed: () => sceneDisposed || Boolean(callbacks?.isDisposed?.()),
     });
+
+    // Hide bare red/blue construction plugs while a bath mixer is mounted directly onto the outlets
+    const outletWorldX = APT.X7;
+    const outletWorldY = ROOM.BATH_WATER_Y - 0.055;
+    const outletWorldZ = APT.Z1 + ROOM.BATH_WATER_RED_X + ROOM.BATH_WATER_SPACING * 0.5;
+    let mixerMountedOnOutlets = false;
+    for (const edit of Object.values(edits)) {
+      if (edit.deleted || edit.variant !== 'bath_lauter_velvet_21ck6696c' || !edit.offset) continue;
+      const dx = edit.offset[0] - outletWorldX;
+      const dy = edit.offset[1] - outletWorldY;
+      const dz = edit.offset[2] - outletWorldZ;
+      if (Math.hypot(dx, dy, dz) < 0.18) {
+        mixerMountedOnOutlets = true;
+        break;
+      }
+    }
+    bathWaterOutlets.visible = !mixerMountedOnOutlets;
   };
 
   const getEditableObjects = (id: string): THREE.Object3D[] => {

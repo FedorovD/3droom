@@ -1352,15 +1352,15 @@ export function createMaterialLibrary(
   });
 
   const pipeRed = new THREE.MeshStandardMaterial({
-    color: 0xb94a48,
-    roughness: 0.48,
-    metalness: 0.1,
+    color: 0xb85258,
+    roughness: 0.62,
+    metalness: 0.04,
   });
 
   const pipeBlue = new THREE.MeshStandardMaterial({
-    color: 0x3b6696,
-    roughness: 0.48,
-    metalness: 0.1,
+    color: 0x3b5b84,
+    roughness: 0.62,
+    metalness: 0.04,
   });
 
   // Lauter Lea 80 vanity: muted grey-green semi-matte enamel (серо-зеленый п/мат)

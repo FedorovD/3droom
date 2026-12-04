@@ -23,10 +23,12 @@ import {
   DesignConfig,
 } from './scene/designCatalog';
 import {
+  APT,
   CameraPresetId,
   DimensionMode,
   FloorFinishId,
   LightingMode,
+  ROOM,
   ViewMode,
 } from './scene/dimensions';
 import {
@@ -585,22 +587,36 @@ export default function App() {
     setCatalogTargetObj(null);
   }, []);
 
-  const handlePlaceVariantInScene = useCallback((variant: ObjectVariantSpec) => {
-    const pose = getSpawnPoseRef.current?.(variant.type, variant.shape) ?? {
-      position: [2.2, 0, 2.2] as [number, number, number],
-      rotY: 0,
-    };
-    const placedId = generatePlacedObjectId();
-    setObjectEdits((prev) => ({
-      ...prev,
-      [placedId]: {
-        variant: variant.id,
-        offset: pose.position,
-        ...(Math.abs(pose.rotY) >= 0.05 ? { rotY: pose.rotY } : {}),
-      },
-    }));
-    focusPlacedObjectRef.current?.(placedId);
-  }, []);
+  const handlePlaceVariantInScene = useCallback(
+    (variant: ObjectVariantSpec) => {
+      const basePose = getSpawnPoseRef.current?.(variant.type, variant.shape) ?? {
+        position: [2.2, 0, 2.2] as [number, number, number],
+        rotY: 0,
+      };
+      const pose: SpawnPose =
+        variant.id === 'bath_lauter_velvet_21ck6696c'
+          ? {
+              position: [
+                basePose.position[0],
+                Number((ROOM.BATH_WATER_Y - 0.055).toFixed(3)),
+                basePose.position[2],
+              ],
+              rotY: basePose.rotY,
+            }
+          : basePose;
+      const placedId = generatePlacedObjectId();
+      setObjectEdits((prev) => ({
+        ...prev,
+        [placedId]: {
+          variant: variant.id,
+          offset: pose.position,
+          ...(Math.abs(pose.rotY) >= 0.05 ? { rotY: pose.rotY } : {}),
+        },
+      }));
+      focusPlacedObjectRef.current?.(placedId);
+    },
+    []
+  );
 
   const handlePlaceCatalogItemInScene = useCallback((item: CustomCatalogItem) => {
     if (item.status !== 'synced' || !item.spec) return;
@@ -1569,6 +1585,16 @@ export default function App() {
         loadError={customItemsError}
         onItemsChange={applyCustomCatalogItems}
         onPlaceInScene={handlePlaceCatalogItemInScene}
+        onPlaceVariantInScene={(variant) => {
+          handlePlaceVariantInScene(variant);
+          setCatalogModalOpen(false);
+        }}
+        onReplaceSceneVariant={(objectId, variant) => {
+          handleReplaceObject(objectId, variant.id);
+          setCatalogModalOpen(false);
+          setCatalogTargetObj(null);
+        }}
+        onBuiltInCatalogChange={() => setCatalogVersion((v) => v + 1)}
         onReplaceSceneObject={(objectId, item) => {
           handleReplaceObject(objectId, item.id);
           setCatalogModalOpen(false);

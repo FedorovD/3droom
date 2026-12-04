@@ -1247,10 +1247,11 @@ function buildApartmentDimensions(): {
   const winHLabel = `h ${Math.round((APT.WIN_TOP_Y - APT.WIN_SILL_Y) * 100)}`;
   const ceilHLabel = `пот. ${Math.round(APT.H * 100)}`;
 
-  // Vertical heights in Bedroom (Window 2 sill & glass height, Door height)
+  // Vertical heights in Bedroom (Window 2 sill & glass height, Bedroom & Closet doorway heights)
   addY(APT.X0 + 0.08, APT.WIN_BED2_Z0, 0, APT.WIN_SILL_Y, tickX, 'window', 'под. 85');
   addY(APT.X0 + 0.08, APT.WIN_BED2_Z0, APT.WIN_SILL_Y, APT.WIN_TOP_Y, tickX, 'window', winHLabel);
   addY(APT.X1 - 0.08, APT.BED_DOOR_Z1, 0, ROOM.DOOR_H, tickX.clone().negate(), 'door', 'h 210');
+  addY(APT.BED_CLOSET_X1 + 0.06, closetNorthFace - 0.06, 0, ROOM.DOOR_H, tickX, 'door', 'h 210');
 
   // --- 2. ГОСТИНАЯ (Room 4: X = 3.42..7.20, Z = 1.55..7.05) ---
   // North wall & overall clear width/depth
@@ -2593,21 +2594,35 @@ export function buildApartmentShell(
     makeWhiteWall(APT.X1, APT.X2, 0, H, APT.Z1, APT.BED_DOOR_Z0, mats, 'split_bedroom_west')
   );
   interiorWalls.add(
-    makeWhiteWall(APT.X1, APT.X2, 2.1, H, APT.BED_DOOR_Z0, APT.BED_DOOR_Z1, mats, 'split_bedroom_west')
+    makeWhiteWall(
+      APT.X1,
+      APT.X2,
+      ROOM.DOOR_H,
+      H,
+      APT.BED_DOOR_Z0,
+      APT.BED_DOOR_Z1,
+      mats,
+      'split_bedroom_west'
+    )
   );
   interiorWalls.add(
     makeWhiteWall(APT.X1, APT.X2, 0, H, APT.BED_DOOR_Z1, APT.Z2, mats, 'split_bedroom_west')
   );
 
-  // 2) Bedroom walk-in wardrobe / closet partition wall (100 mm thick, 2450 mm wide from West wall X0 to BED_CLOSET_X1)
+  // 2) Bedroom walk-in wardrobe / closet partition wall (100 mm thick, 2450 mm wide + 870 mm doorway opening with header at ROOM.DOOR_H = 2.10 m)
+  const closetWallZ0 = APT.BED_CLOSET_Z - APT.THIN_T * 0.5;
+  const closetWallZ1 = APT.BED_CLOSET_Z + APT.THIN_T * 0.5;
+  interiorWalls.add(
+    makeWhiteWall(APT.X0, APT.BED_CLOSET_X1, 0, H, closetWallZ0, closetWallZ1, mats, 'bedroom')
+  );
   interiorWalls.add(
     makeWhiteWall(
-      APT.X0,
       APT.BED_CLOSET_X1,
-      0,
+      APT.X1,
+      ROOM.DOOR_H,
       H,
-      APT.BED_CLOSET_Z - APT.THIN_T * 0.5,
-      APT.BED_CLOSET_Z + APT.THIN_T * 0.5,
+      closetWallZ0,
+      closetWallZ1,
       mats,
       'bedroom'
     )

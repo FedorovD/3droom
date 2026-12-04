@@ -288,10 +288,12 @@ export interface ObjectVariantSpec {
   finishOnly?: boolean;
   /** True for redundant legacy color-swatch clones kept in VARIANT_BY_ID for saved-plan compatibility but hidden from pickers */
   legacySwatch?: boolean;
-  /** Real compressed uploaded mini-photo data URL */
+  /** Real compressed uploaded mini-photo data URL or local /assets/ product photo */
   thumbnailUrl?: string;
   /** Primary uploaded photo data URL (used as live canvas texture for custom art) */
   photoUrl?: string;
+  /** Optional multi-angle product gallery photos shown in catalog modal */
+  galleryPhotos?: string[];
   /** Parsed [width, height, depth] in meters from free-text dimensions */
   dimensionsM?: [number, number, number];
   /** Original user free-text dimensions & notes */
@@ -1554,7 +1556,29 @@ export const OBJECT_VARIANT_CATALOG: ObjectVariantSpec[] = [
     legacySwatch: true,
   },
 
-  // --- BATHROOM FIXTURES (built-in finish swatches) ---
+  // --- BATHROOM FIXTURES ---
+  {
+    id: 'bath_lauter_velvet_21ck6696c',
+    type: 'bath_fixtures',
+    label: 'Смеситель Lauter Velvet 21СК6696С',
+    subtitle: 'Хром · 244×206 мм · вылет излива 188 мм · межосевое 150',
+    primaryHex: '#dfe5ea',
+    secondaryHex: '#c8cfd6',
+    metalHex: '#e6ebef',
+    roughness: 0.12,
+    metalness: 0.96,
+    metalRoughness: 0.11,
+    metalMetalness: 0.97,
+    textureKind: 'matte',
+    dimensionsM: [0.244, 0.105, 0.206],
+    thumbnailUrl: '/assets/aistudio/image_1f8d2986.png',
+    photoUrl: '/assets/aistudio/image_1f8d2986.png',
+    galleryPhotos: [
+      '/assets/aistudio/image_1f8d2986.png',
+      '/assets/aistudio/image_b47e1b77.png',
+    ],
+    specsText: 'Длина 206 мм · Ширина 244 мм · Длина (вылет) излива 188 мм · Межосевое 150 мм',
+  },
   {
     id: 'bath_chrome_classic',
     type: 'bath_fixtures',
@@ -1629,13 +1653,66 @@ const VARIANT_BY_ID = new Map<string, ObjectVariantSpec>();
 const VARIANTS_BY_TYPE = new Map<EditableObjectType, ObjectVariantSpec[]>();
 let customVariantCatalog: ObjectVariantSpec[] = [];
 
+export interface BuiltInVariantOverride {
+  metalHex?: string;
+  metalRoughness?: number;
+  metalMetalness?: number;
+  primaryHex?: string;
+  finishLabel?: string;
+  hidden?: boolean;
+}
+
+const BUILTIN_OVERRIDES_STORAGE_KEY = 'apt3d_builtin_catalog_overrides_v1';
+
+function loadBuiltInOverrides(): Record<string, BuiltInVariantOverride> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(BUILTIN_OVERRIDES_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return {};
+    return parsed as Record<string, BuiltInVariantOverride>;
+  } catch {
+    return {};
+  }
+}
+
+function saveBuiltInOverrides(map: Record<string, BuiltInVariantOverride>): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(BUILTIN_OVERRIDES_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+let builtInOverrides: Record<string, BuiltInVariantOverride> = loadBuiltInOverrides();
+
+function applyBuiltInOverride(spec: ObjectVariantSpec): ObjectVariantSpec {
+  const ov = builtInOverrides[spec.id];
+  if (!ov) return spec;
+  const nextSubtitle =
+    ov.finishLabel && spec.subtitle
+      ? `${ov.finishLabel} · ${spec.subtitle.replace(/^[^·]+·\s*/, '')}`
+      : spec.subtitle;
+  return {
+    ...spec,
+    ...(ov.primaryHex ? { primaryHex: ov.primaryHex } : {}),
+    ...(ov.metalHex ? { metalHex: ov.metalHex } : {}),
+    ...(ov.metalRoughness !== undefined ? { metalRoughness: ov.metalRoughness } : {}),
+    ...(ov.metalMetalness !== undefined ? { metalMetalness: ov.metalMetalness } : {}),
+    subtitle: nextSubtitle,
+  };
+}
+
 function rebuildVariantIndexes(): void {
   VARIANT_BY_ID.clear();
   for (const t of EDITABLE_TYPE_ORDER) {
     VARIANTS_BY_TYPE.set(t, []);
   }
   // Custom user-synced items appear first in every type bucket so they are immediately selectable
-  const combined = [...customVariantCatalog, ...OBJECT_VARIANT_CATALOG];
+  const resolvedBuiltIns = OBJECT_VARIANT_CATALOG.map(applyBuiltInOverride);
+  const combined = [...customVariantCatalog, ...resolvedBuiltIns];
   for (const spec of combined) {
     VARIANT_BY_ID.set(spec.id, spec);
     const list = VARIANTS_BY_TYPE.get(spec.type);
@@ -1644,6 +1721,41 @@ function rebuildVariantIndexes(): void {
 }
 
 rebuildVariantIndexes();
+
+export function getBuiltInVariantOverride(id: string): BuiltInVariantOverride | undefined {
+  return builtInOverrides[id];
+}
+
+export function setBuiltInVariantOverride(
+  id: string,
+  patch: BuiltInVariantOverride | null
+): void {
+  const next = { ...builtInOverrides };
+  if (patch === null) {
+    delete next[id];
+  } else {
+    const merged: BuiltInVariantOverride = { ...(next[id] ?? {}), ...patch };
+    if (!merged.hidden) delete merged.hidden;
+    if (Object.keys(merged).length === 0) {
+      delete next[id];
+    } else {
+      next[id] = merged;
+    }
+  }
+  builtInOverrides = next;
+  saveBuiltInOverrides(builtInOverrides);
+  rebuildVariantIndexes();
+}
+
+export function getBuiltInLibraryProducts(includeHidden = false): ObjectVariantSpec[] {
+  return OBJECT_VARIANT_CATALOG.filter(
+    (v) =>
+      !v.finishOnly &&
+      !v.legacySwatch &&
+      Boolean(v.thumbnailUrl) &&
+      (includeHidden || !builtInOverrides[v.id]?.hidden)
+  ).map(applyBuiltInOverride);
+}
 
 const SAFE_DATA_IMAGE_REGEX = /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/;
 
@@ -1678,7 +1790,7 @@ export function getVariantSignature(spec: ObjectVariantSpec): string {
   const glbSig = spec.modelId
     ? `glb:${spec.modelId}:${spec.modelUrl ?? ''}:${spec.yawFixDeg ?? 0}:${glbStyleSig}`
     : '';
-  return `${spec.id}|${spec.primaryHex}|${spec.secondaryHex}|${spec.metalHex}|${spec.roughness}|${spec.metalness}|${spec.textureKind}|${spec.glassTintHex ?? ''}|${dims}|${sh}|${partsSig}|${glbSig}|${spec.photoUrl ? spec.photoUrl.length : 0}|${spec.updatedAt ?? 0}`;
+  return `${spec.id}|${spec.primaryHex}|${spec.secondaryHex}|${spec.metalHex}|${spec.roughness}|${spec.metalness}|${spec.metalRoughness ?? ''}|${spec.metalMetalness ?? ''}|${spec.textureKind}|${spec.glassTintHex ?? ''}|${dims}|${sh}|${partsSig}|${glbSig}|${spec.photoUrl ? spec.photoUrl.length : 0}|${spec.updatedAt ?? 0}`;
 }
 
 /**
@@ -2089,6 +2201,7 @@ export function getVariantsForType(
   const filtered = all.filter((spec) => {
     if (spec.isCustom) return true;
     if (spec.legacySwatch) return false;
+    if (builtInOverrides[spec.id]?.hidden) return false;
     if (opts?.standaloneOnly && spec.finishOnly) return false;
     return true;
   });
@@ -2282,6 +2395,7 @@ function resolveThumbKind(spec: ObjectVariantSpec, objectId?: string): string {
     return 'floor_lamp';
   }
   if (spec.type === 'bath_fixtures') {
+    if (spec.id === 'bath_lauter_velvet_21ck6696c') return 'bath_mixer';
     if (objectId === 'bath_tub') return 'bath_tub';
     if (objectId === 'bath_shower_screen') return 'bath_shower_screen';
     if (objectId === 'bath_mixer') return 'bath_mixer';
@@ -2311,7 +2425,11 @@ function resolveThumbKind(spec: ObjectVariantSpec, objectId?: string): string {
  * render the exact matching fixture silhouette so the user never sees a wrong item preview.
  */
 export function getVariantThumbnail(spec: ObjectVariantSpec, objectId?: string): string {
-  if (spec.thumbnailUrl && SAFE_DATA_IMAGE_REGEX.test(spec.thumbnailUrl)) {
+  if (
+    spec.thumbnailUrl &&
+    (SAFE_DATA_IMAGE_REGEX.test(spec.thumbnailUrl) ||
+      /^\/assets\/[a-zA-Z0-9/_-]+\.(?:png|jpe?g|webp)$/i.test(spec.thumbnailUrl))
+  ) {
     return spec.thumbnailUrl;
   }
 
