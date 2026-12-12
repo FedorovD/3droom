@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { hasIgnoredAncestor, isObjectChainVisible, isTransparentWallOccluder } from './raycastFilters';
 import { APT, ROOM } from './dimensions';
 import { WallDimensionSegment, WallOpeningDim } from './wallHoverDimensions';
 
@@ -310,33 +311,6 @@ const _basisY = new THREE.Vector3(0, 1, 0);
 const _rotMat = new THREE.Matrix4();
 const _tmpVec = new THREE.Vector3();
 const _tmpVec2 = new THREE.Vector3();
-
-function isObjectChainVisible(obj: THREE.Object3D | undefined): boolean {
-  let cur: THREE.Object3D | null | undefined = obj;
-  while (cur) {
-    if (!cur.visible) return false;
-    cur = cur.parent;
-  }
-  return true;
-}
-
-function hasIgnoredAncestor(obj: THREE.Object3D): boolean {
-  let cur: THREE.Object3D | null = obj;
-  while (cur) {
-    if (cur.userData?.ignoreRaycast) return true;
-    cur = cur.parent;
-  }
-  return false;
-}
-
-function isMeshTransparent(obj: THREE.Object3D): boolean {
-  const mat = (obj as THREE.Mesh).material;
-  if (!mat) return false;
-  const list = Array.isArray(mat) ? mat : [mat];
-  return list.every(
-    (m) => Boolean((m as THREE.Material).transparent) && (m as THREE.Material).opacity < 0.85
-  );
-}
 
 function resolveOpeningBounds(
   op: WallOpeningDim,
@@ -1212,9 +1186,16 @@ export function createElectricalSystem(
   group.add(selOutline);
 
   // --- Committed Items State ---
+  interface FixtureRecord {
+    item: PlacedElectricalItem;
+    mesh: THREE.Group;
+    wall: CompiledElectricalWall;
+    hits: THREE.Mesh[];
+  }
+
   let committedItems: PlacedElectricalItem[] = [];
-  const itemMeshMap = new Map<string, { item: PlacedElectricalItem; mesh: THREE.Group; wall: CompiledElectricalWall }>();
-  let itemHitMeshes: THREE.Mesh[] = [];
+  let itemMeshMap = new Map<string, FixtureRecord>();
+  const itemHitMeshes: THREE.Mesh[] = [];
   let selectedItemId: string | null = null;
   let hiddenItemId: string | null = null;
   let previewMesh: THREE.Group | null = null;
@@ -1250,44 +1231,85 @@ export function createElectricalSystem(
     selOutline.visible = true;
   };
 
-  const rebuildItemMeshes = () => {
-    // Clear existing
-    itemMeshMap.forEach((rec) => {
-      fixturesGroup.remove(rec.mesh);
-      disposeGroupGeometries(rec.mesh);
+  const sameFixture = (a: PlacedElectricalItem, b: PlacedElectricalItem) =>
+    a.kind === b.kind && a.color === b.color && a.orientation === b.orientation;
+
+  const samePlacement = (a: PlacedElectricalItem, b: PlacedElectricalItem) =>
+    a.wallId === b.wallId && a.u === b.u && a.y === b.y;
+
+  const createFixture = (item: PlacedElectricalItem, wall: CompiledElectricalWall): FixtureRecord => {
+    const mesh = buildElectricalFixtureGroup(item.kind, item.color, res, {
+      ghost: false,
+      itemId: item.id,
+      orientation: item.orientation,
     });
-    itemMeshMap.clear();
-    itemHitMeshes = [];
-
-    for (const item of committedItems) {
-      const wall = wallById.get(item.wallId);
-      if (!wall) continue;
-      const mesh = buildElectricalFixtureGroup(item.kind, item.color, res, {
-        ghost: false,
-        itemId: item.id,
-        orientation: item.orientation,
-      });
-      wallLocalToWorld(wall, item.u, item.y, 0.005, mesh.position);
-      mesh.quaternion.copy(wall.quat);
-      const cutawayVisible =
-        !wall.seg.cutawayGroup || isObjectChainVisible(wall.seg.cutawayGroup);
-      mesh.visible = cutawayVisible && item.id !== hiddenItemId;
-      fixturesGroup.add(mesh);
-
-      mesh.traverse((child) => {
-        if ((child as THREE.Mesh).isMesh && child.userData?.electricalItemId === item.id) {
-          itemHitMeshes.push(child as THREE.Mesh);
-        }
-      });
-
-      itemMeshMap.set(item.id, { item, mesh, wall });
-    }
-    updateSelectionOutline();
+    const hits: THREE.Mesh[] = [];
+    mesh.traverse((child) => {
+      if (child instanceof THREE.Mesh && child.userData.electricalItemId === item.id) {
+        hits.push(child);
+      }
+    });
+    return { item, mesh, wall, hits };
   };
 
   const setItems = (items: PlacedElectricalItem[]) => {
-    committedItems = items.map((it) => ({ ...it }));
-    rebuildItemMeshes();
+    // The design also changes for unrelated edits (wall finishes, furniture, etc.).
+    if (items.length === committedItems.length && items.every((item, i) => {
+      const prev = committedItems[i];
+      return prev.id === item.id && sameFixture(prev, item) && samePlacement(prev, item);
+    })) {
+      // Preview may already have changed visibility without refreshing the outline.
+      const visibilityChanged = syncCutawayVisibility();
+      if (!visibilityChanged && selectedItemId) {
+        const selected = itemMeshMap.get(selectedItemId);
+        if (selOutline.visible !== Boolean(selected?.mesh.visible)) updateSelectionOutline();
+      }
+      return;
+    }
+
+    committedItems = items.map((item) => ({ ...item }));
+    const next = new Map<string, FixtureRecord>();
+    for (const item of committedItems) {
+      const wall = wallById.get(item.wallId);
+      if (!wall) continue;
+
+      const prev = itemMeshMap.get(item.id);
+      const record = prev && sameFixture(prev.item, item) ? prev : createFixture(item, wall);
+      if (record !== prev || !samePlacement(record.item, item)) {
+        wallLocalToWorld(wall, item.u, item.y, 0.005, record.mesh.position);
+        record.mesh.quaternion.copy(wall.quat);
+      }
+      record.wall = wall;
+      record.item = item;
+      record.mesh.visible = item.id !== hiddenItemId && isObjectChainVisible(wall.seg.cutawayGroup);
+      next.set(item.id, record);
+    }
+
+    let structureChanged = false;
+    for (const [id, record] of itemMeshMap) {
+      if (next.get(id) === record) continue;
+      fixturesGroup.remove(record.mesh);
+      disposeGroupGeometries(record.mesh);
+      structureChanged = true;
+    }
+    itemMeshMap = next;
+
+    // Preserve insertion order for overlapping picks. Appending a fixture leaves
+    // existing meshes attached. Reorder only the suffix after the first mismatch.
+    let index = 0;
+    for (const { mesh } of next.values()) {
+      if (fixturesGroup.children[index] !== mesh) {
+        for (const child of fixturesGroup.children.slice(index)) fixturesGroup.remove(child);
+        fixturesGroup.add(mesh);
+        structureChanged = true;
+      }
+      index++;
+    }
+    if (structureChanged) {
+      itemHitMeshes.length = 0;
+      for (const record of next.values()) itemHitMeshes.push(...record.hits);
+    }
+    updateSelectionOutline();
   };
 
   const setSelectedItemId = (itemId: string | null) => {
@@ -1433,7 +1455,7 @@ export function createElectricalSystem(
           obj instanceof THREE.LineSegments ||
           hasIgnoredAncestor(obj) ||
           !isObjectChainVisible(obj) ||
-          isMeshTransparent(obj)
+          isTransparentWallOccluder(obj)
         ) {
           continue;
         }
@@ -1555,6 +1577,8 @@ export function createElectricalSystem(
     wallHitMat.dispose();
     itemMeshMap.forEach((rec) => disposeGroupGeometries(rec.mesh));
     itemMeshMap.clear();
+    itemHitMeshes.length = 0;
+    committedItems = [];
     if (previewMesh) {
       disposeGroupGeometries(previewMesh);
       previewMesh = null;

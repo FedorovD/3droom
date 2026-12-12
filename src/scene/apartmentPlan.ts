@@ -505,6 +505,8 @@ export function createCustomNavigationAdapter(
     let collided = px !== x || pz !== z;
 
     for (let pass = 0; pass < 4; pass++) {
+      const startX = px;
+      const startZ = pz;
       for (let i = 0; i < colliders.length; i++) {
         const b = colliders[i];
         const closestX = Math.max(b.x0, Math.min(px, b.x1));
@@ -533,6 +535,8 @@ export function createCustomNavigationAdapter(
           }
         }
       }
+      // A full pass with unchanged coordinates would repeat exactly.
+      if (Object.is(px, startX) && Object.is(pz, startZ)) break;
     }
     return { x: px, z: pz, collided };
   };

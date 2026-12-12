@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { hasIgnoredAncestor, isObjectChainVisible, isTransparentWallOccluder } from './raycastFilters';
 import { APT, ROOM } from './dimensions';
 import { WallDimensionSegment, WallOpeningDim } from './wallHoverDimensions';
 
@@ -540,31 +541,6 @@ function buildTintedAlbedoTexture(
   return tex;
 }
 
-function isObjectChainVisible(obj: THREE.Object3D | undefined): boolean {
-  let cur: THREE.Object3D | null | undefined = obj;
-  while (cur) {
-    if (!cur.visible) return false;
-    cur = cur.parent;
-  }
-  return true;
-}
-
-function hasIgnoredAncestor(obj: THREE.Object3D): boolean {
-  let cur: THREE.Object3D | null = obj;
-  while (cur) {
-    if (cur.userData?.ignoreRaycast) return true;
-    cur = cur.parent;
-  }
-  return false;
-}
-
-function isMeshTransparent(obj: THREE.Object3D): boolean {
-  const mat = (obj as THREE.Mesh).material;
-  if (!mat) return false;
-  const list = Array.isArray(mat) ? mat : [mat];
-  return list.every((m) => Boolean((m as THREE.Material).transparent) && (m as THREE.Material).opacity < 0.85);
-}
-
 interface NormalizedOpening {
   u0: number;
   u1: number;
@@ -921,11 +897,18 @@ export function createWallPaintSystem(
   let previewSpec: WallPaintSpec | null = null;
   let previewMode: 'hover' | 'selected' = 'hover';
 
+  let outlinedWall: CompiledPaintWall | null = null;
+  let outlineMode: 'hover' | 'selected' = previewMode;
+
   const updateOutlineForWall = (wall: CompiledPaintWall | null) => {
     if (!wall || (wall.seg.cutawayGroup && !isObjectChainVisible(wall.seg.cutawayGroup))) {
       outlineLoop.visible = false;
       return;
     }
+    // The outline is in world coordinates and stays fixed as the camera moves.
+    if (outlineLoop.visible && wall === outlinedWall && outlineMode === previewMode) return;
+    outlinedWall = wall;
+    outlineMode = previewMode;
     const inset = 0.008;
     const out = 0.011;
     const ox = wall.origin.x + wall.normal.x * out;
@@ -956,17 +939,22 @@ export function createWallPaintSystem(
     outlineLoop.visible = true;
   };
 
-  const applyAllWallStates = (): boolean => {
+  // Only painted walls and the preview can change visibility during camera motion.
+  const activeWalls: CompiledPaintWall[] = [];
+  const applyWallStates = (reason: 'paint' | 'cutaway'): boolean => {
+    const rebuild = reason === 'paint';
+    if (rebuild) activeWalls.length = 0;
+    const walls = rebuild ? compiled : activeWalls;
     let changed = false;
-    for (let i = 0; i < compiled.length; i++) {
-      const w = compiled[i];
+    for (let i = 0; i < walls.length; i++) {
+      const w = walls[i];
       if (!w.paintMesh || w.blocked) continue;
-      const cutawayVisible = !w.seg.cutawayGroup || isObjectChainVisible(w.seg.cutawayGroup);
       const spec =
         previewWallId === w.id && previewSpec
           ? previewSpec
           : committedPaints[w.id] ?? null;
-      const shouldShow = Boolean(spec) && cutawayVisible;
+      if (rebuild && spec) activeWalls.push(w);
+      const shouldShow = Boolean(spec) && isObjectChainVisible(w.seg.cutawayGroup);
       if (w.paintMesh.visible !== shouldShow) {
         w.paintMesh.visible = shouldShow;
         changed = true;
@@ -991,7 +979,7 @@ export function createWallPaintSystem(
 
   const setCommittedPaints = (paints: WallPaintsMap) => {
     committedPaints = { ...paints };
-    applyAllWallStates();
+    applyWallStates('paint');
   };
 
   const setPreview = (
@@ -1012,7 +1000,7 @@ export function createWallPaintSystem(
     previewWallId = wallId;
     previewSpec = paint ? { ...paint } : null;
     previewMode = mode;
-    applyAllWallStates();
+    applyWallStates('paint');
   };
 
   const pickWallFromNdc = (
@@ -1062,7 +1050,7 @@ export function createWallPaintSystem(
           obj instanceof THREE.LineSegments ||
           hasIgnoredAncestor(obj) ||
           !isObjectChainVisible(obj) ||
-          isMeshTransparent(obj)
+          isTransparentWallOccluder(obj)
         ) {
           continue;
         }
@@ -1115,7 +1103,7 @@ export function createWallPaintSystem(
   };
 
   const syncCutawayVisibility = (): boolean => {
-    return applyAllWallStates();
+    return applyWallStates('cutaway');
   };
 
   const dispose = () => {

@@ -14,12 +14,13 @@ import {
 } from './dimensions';
 import {
   applyObjectEdits,
+  disposeEditableModels,
   indexEditableObjects,
   markEditable,
   ObjectEditsCallbacks,
   ObjectEditsMap,
 } from './editableObjects';
-import { disposeVariantModelGroup } from './variantModels';
+import { disposeSceneGeometry } from './disposeSceneGeometry';
 import { createObjectVariantMaterialCache } from './objectCatalog';
 import {
   applyWorldBoxUVs,
@@ -882,7 +883,6 @@ export function buildBathroomScene(
   scene.add(placedItemsGroup);
 
   // Freeze static architectural scene-graph matrices once after assembly (zero per-frame matrix work!)
-  scene.updateMatrixWorld(true);
   const editableIndex = indexEditableObjects(scene);
   const variantMatCache = createObjectVariantMaterialCache(anisotropy);
   scene.traverse((obj) => {
@@ -957,37 +957,12 @@ export function buildBathroomScene(
     wallHover.dispose();
     wallPaint.dispose();
     electrical.dispose();
-    editableIndex.forEach((objs) => {
-      for (const obj of objs) {
-        const prevModel = obj.userData.variantModelGroup as THREE.Group | undefined;
-        if (prevModel) {
-          obj.remove(prevModel);
-          disposeVariantModelGroup(prevModel);
-          delete obj.userData.variantModelGroup;
-        }
-      }
-    });
+    disposeEditableModels(editableIndex);
     variantMatCache.dispose();
     apartmentShell.dispose();
     mats.dispose();
-    scene.traverse((obj) => {
-      if ((obj as THREE.InstancedMesh).isInstancedMesh) {
-        (obj as THREE.InstancedMesh).dispose();
-      }
-      if ((obj as THREE.Mesh).isMesh) {
-        (obj as THREE.Mesh).geometry.dispose();
-      }
-      if ((obj as THREE.Sprite).isSprite) {
-        const sp = obj as THREE.Sprite;
-        sp.material.map?.dispose();
-        sp.material.dispose();
-      }
-      if ((obj as THREE.LineSegments).isLineSegments) {
-        const ls = obj as THREE.LineSegments;
-        ls.geometry.dispose();
-        (ls.material as THREE.Material).dispose();
-      }
-    });
+    keyLight.dispose();
+    disposeSceneGeometry(scene);
   };
 
   return {

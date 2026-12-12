@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { isObjectChainVisible } from './raycastFilters';
 import { APT, ROOM, ViewMode } from './dimensions';
 
 export interface WallOpeningDim {
@@ -225,15 +226,6 @@ function writeSeg(
   arr[o + 4] = by;
   arr[o + 5] = bz;
   return vertIdx + 2;
-}
-
-function isObjectChainVisible(obj?: THREE.Object3D): boolean {
-  let cur: THREE.Object3D | null = obj ?? null;
-  while (cur) {
-    if (!cur.visible) return false;
-    cur = cur.parent;
-  }
-  return true;
 }
 
 /**

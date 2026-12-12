@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { hasIgnoredAncestor, isObjectChainVisible } from './raycastFilters';
 
 export type MeasureProjectionMode = '3d' | 'horizontal';
 export type MeasureAxisLock = 'none' | 'x' | 'y' | 'z';
@@ -102,24 +103,6 @@ const _lineA = new THREE.Vector3();
 const _lineB = new THREE.Vector3();
 const _snappedB = new THREE.Vector3();
 const _camDir = new THREE.Vector3();
-
-function isObjectChainVisible(obj: THREE.Object3D | null): boolean {
-  let cur: THREE.Object3D | null = obj;
-  while (cur) {
-    if (!cur.visible) return false;
-    cur = cur.parent;
-  }
-  return true;
-}
-
-function hasIgnoredAncestor(obj: THREE.Object3D | null): boolean {
-  let cur: THREE.Object3D | null = obj;
-  while (cur) {
-    if (cur.userData?.ignoreRaycast) return true;
-    cur = cur.parent;
-  }
-  return false;
-}
 
 function isInvisibleGlassOrHelper(obj: THREE.Object3D): boolean {
   if (!(obj instanceof THREE.Mesh)) return true;

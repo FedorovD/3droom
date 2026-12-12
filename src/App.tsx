@@ -1,15 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ApartmentStudioModal } from './components/ApartmentStudioModal';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import {
   BathroomViewport,
   ElectricalDragSession,
   SpawnPose,
   VrViewportActions,
 } from './components/BathroomViewport';
-import { CatalogManagerModal } from './components/CatalogManagerModal';
 import { ControlDock, SharedBannerState, SharePanelState } from './components/ControlDock';
-import { PrintablePlanModal } from './components/PrintablePlanModal';
 import {
+  ApartmentDesignState,
   buildApartmentCameraPresets,
   buildApartmentVrViewpoints,
   CustomApartmentProject,
@@ -23,7 +21,6 @@ import {
   DesignConfig,
 } from './scene/designCatalog';
 import {
-  APT,
   CameraPresetId,
   DimensionMode,
   FloorFinishId,
@@ -42,6 +39,7 @@ import {
   generatePlacedObjectId,
   isPlacedObjectId,
   ObjectEditsMap,
+  pickPlacedEdits,
 } from './scene/editableObjects';
 import {
   EditableObjectType,
@@ -105,6 +103,44 @@ import {
   savePersistedCameraState,
   WallZoneTab,
 } from './state/storage';
+
+const CatalogManagerModal = lazy(() =>
+  import('./components/CatalogManagerModal').then((module) => ({ default: module.CatalogManagerModal }))
+);
+const ApartmentStudioModal = lazy(() =>
+  import('./components/ApartmentStudioModal').then((module) => ({ default: module.ApartmentStudioModal }))
+);
+const PrintablePlanModal = lazy(() =>
+  import('./components/PrintablePlanModal').then((module) => ({ default: module.PrintablePlanModal }))
+);
+
+// Wait for the first open, then keep the component mounted so drafts, timers
+// and print settings survive closing and reopening the dialog.
+function DeferredModal({ children }: { children: ReactElement<{ open: boolean }> }) {
+  const { open } = children.props;
+  const [opened, setOpened] = useState(open);
+  useEffect(() => {
+    if (open) setOpened(true);
+  }, [open]);
+
+  if (!open && !opened) return null;
+  return <Suspense fallback={null}>{children}</Suspense>;
+}
+
+function customDesignConfig(ds: ApartmentDesignState): DesignConfig {
+  return {
+    ...DEFAULT_DESIGN_CONFIG,
+    wallFinish: ds.wallFinish,
+    bedroomWallFinish: ds.bedroomWallFinish,
+    ceilingStyle: ds.ceilingStyle,
+    ...(ds.wallPaints && Object.keys(ds.wallPaints).length > 0
+      ? { wallPaints: { ...ds.wallPaints } }
+      : {}),
+    ...(ds.electricalItems && ds.electricalItems.length > 0
+      ? { electricalItems: ds.electricalItems.map((it) => ({ ...it })) }
+      : {}),
+  };
+}
 
 export default function App() {
   const [bootData] = useState(() => {
@@ -176,7 +212,6 @@ export default function App() {
   const bootDs = bootData.activeApt
     ? bootData.activeApt.designState ?? DEFAULT_APARTMENT_DESIGN_STATE
     : null;
-  const bootVps = bootData.activeApt ? buildApartmentVrViewpoints(bootData.activeApt.rooms) : null;
 
   const [activePreset, setActivePreset] = useState<string>(
     bootData.activeApt ? 'apartment' : bootData.demoState.activePreset
@@ -187,7 +222,7 @@ export default function App() {
   );
   const [vrPanoMode, setVrPanoMode] = useState(false);
   const [vrViewpoint, setVrViewpoint] = useState<string>(
-    bootVps ? bootVps[0]?.id ?? 'center' : 'living'
+    () => (bootData.activeApt ? activeVrViewpoints[0]?.id ?? 'center' : 'living')
   );
   const [vrRecenterTrigger, setVrRecenterTrigger] = useState(0);
   const [vrGyroStatus, setVrGyroStatus] = useState<GyroStatus>('idle');
@@ -209,21 +244,8 @@ export default function App() {
   const [floorFinish, setFloorFinish] = useState<FloorFinishId>(
     bootDs ? bootDs.floorFinish : bootData.demoState.floorFinish
   );
-  const [designConfig, setDesignConfig] = useState<DesignConfig>(
-    bootDs
-      ? {
-          ...DEFAULT_DESIGN_CONFIG,
-          wallFinish: bootDs.wallFinish,
-          bedroomWallFinish: bootDs.bedroomWallFinish,
-          ceilingStyle: bootDs.ceilingStyle,
-          ...(bootDs.wallPaints && Object.keys(bootDs.wallPaints).length > 0
-            ? { wallPaints: { ...bootDs.wallPaints } }
-            : {}),
-          ...(bootDs.electricalItems && bootDs.electricalItems.length > 0
-            ? { electricalItems: bootDs.electricalItems.map((it) => ({ ...it })) }
-            : {}),
-        }
-      : bootData.demoState.designConfig
+  const [designConfig, setDesignConfig] = useState<DesignConfig>(() =>
+    bootDs ? customDesignConfig(bootDs) : bootData.demoState.designConfig
   );
   const [paintToolActive, setPaintToolActive] = useState(false);
   const [paintToolTexture, setPaintToolTexture] = useState<WallPaintTextureId>(
@@ -246,7 +268,7 @@ export default function App() {
   const [finishMenuOpen, setFinishMenuOpen] = useState(bootData.demoState.finishMenuOpen);
   const [activeTab, setActiveTab] = useState<DesignTab>(bootData.demoState.activeTab);
   const [wallZoneTab, setWallZoneTab] = useState<WallZoneTab>(bootData.demoState.wallZoneTab);
-  const [objectEdits, setObjectEdits] = useState<ObjectEditsMap>(
+  const [objectEdits, setObjectEdits] = useState<ObjectEditsMap>(() =>
     bootDs ? { ...(bootDs.objectEdits ?? {}) } : bootData.demoState.objectEdits
   );
   const [avatarVisible, setAvatarVisible] = useState<boolean>(bootData.demoState.avatarVisible);
@@ -378,13 +400,6 @@ export default function App() {
 
     const ds = targetProject.designState ?? DEFAULT_APARTMENT_DESIGN_STATE;
     const vps = buildApartmentVrViewpoints(targetProject.rooms);
-    const onlyPlacedEdits: ObjectEditsMap = {};
-    for (const [id, edit] of Object.entries(ds.objectEdits ?? {})) {
-      if (isPlacedObjectId(id)) {
-        onlyPlacedEdits[id] = edit;
-      }
-    }
-
     saveActiveApartmentId(targetProject.id);
     setActiveApartmentId(targetProject.id);
     setStateOwnerId(targetProject.id);
@@ -392,19 +407,8 @@ export default function App() {
     setViewMode('cutaway');
     setLightingMode(ds.lightingMode);
     setFloorFinish(ds.floorFinish);
-    setDesignConfig({
-      ...DEFAULT_DESIGN_CONFIG,
-      wallFinish: ds.wallFinish,
-      bedroomWallFinish: ds.bedroomWallFinish,
-      ceilingStyle: ds.ceilingStyle,
-      ...(ds.wallPaints && Object.keys(ds.wallPaints).length > 0
-        ? { wallPaints: { ...ds.wallPaints } }
-        : {}),
-      ...(ds.electricalItems && ds.electricalItems.length > 0
-        ? { electricalItems: ds.electricalItems.map((it) => ({ ...it })) }
-        : {}),
-    });
-    setObjectEdits(onlyPlacedEdits);
+    setDesignConfig(customDesignConfig(ds));
+    setObjectEdits(pickPlacedEdits(ds.objectEdits ?? {}));
     setVrViewpoint(vps[0]?.id ?? 'center');
     setCurrentRoom(targetProject.rooms[0]?.name ?? targetProject.name);
   }, []);
@@ -746,6 +750,15 @@ export default function App() {
     demoMeasurements,
   ]);
 
+  const currentProjectId = activeApartment ? activeApartment.id : DEMO_APARTMENT_ID;
+  const scopedObjectEdits = useMemo<ObjectEditsMap>(() => {
+    if (stateOwnerId !== currentProjectId) {
+      return activeApartment ? { ...(activeApartment.designState?.objectEdits ?? {}) } : {};
+    }
+    if (!activeApartment) return objectEdits;
+    return pickPlacedEdits(objectEdits);
+  }, [activeApartment, currentProjectId, objectEdits, stateOwnerId]);
+
   // Auto-save custom plan finishes, lighting & placed furniture ONLY when stateOwnerId matches activeApartment
   const activeApartmentRef = useRef<CustomApartmentProject | null>(activeApartment);
   useEffect(() => {
@@ -755,20 +768,13 @@ export default function App() {
   useEffect(() => {
     if (!activeApartment || stateOwnerId !== activeApartment.id) return;
 
-    const placedOnlyEdits: ObjectEditsMap = {};
-    for (const [id, edit] of Object.entries(objectEdits)) {
-      if (isPlacedObjectId(id)) {
-        placedOnlyEdits[id] = edit;
-      }
-    }
-
     const nextDesignState = {
       floorFinish,
       wallFinish: designConfig.wallFinish,
       bedroomWallFinish: designConfig.bedroomWallFinish,
       ceilingStyle: designConfig.ceilingStyle,
       lightingMode,
-      objectEdits: placedOnlyEdits,
+      objectEdits: scopedObjectEdits,
       ...(designConfig.wallPaints && Object.keys(designConfig.wallPaints).length > 0
         ? { wallPaints: designConfig.wallPaints }
         : {}),
@@ -807,7 +813,7 @@ export default function App() {
     designConfig.wallPaints,
     designConfig.electricalItems,
     lightingMode,
-    objectEdits,
+    scopedObjectEdits,
   ]);
 
   const handleToggleAvatar = useCallback(() => {
@@ -1417,21 +1423,6 @@ export default function App() {
     vrPanoMode,
   ]);
 
-  const currentProjectId = activeApartment ? activeApartment.id : DEMO_APARTMENT_ID;
-  const scopedObjectEdits = useMemo<ObjectEditsMap>(() => {
-    if (stateOwnerId !== currentProjectId) {
-      return activeApartment ? { ...(activeApartment.designState?.objectEdits ?? {}) } : {};
-    }
-    if (!activeApartment) return objectEdits;
-    const onlyPlaced: ObjectEditsMap = {};
-    for (const [id, edit] of Object.entries(objectEdits)) {
-      if (isPlacedObjectId(id)) {
-        onlyPlaced[id] = edit;
-      }
-    }
-    return onlyPlaced;
-  }, [activeApartment, currentProjectId, objectEdits, stateOwnerId]);
-
   return (
     <main className="relative h-[100dvh] w-screen overflow-hidden bg-[#161817]">
       <BathroomViewport
@@ -1576,48 +1567,54 @@ export default function App() {
         onClearAllElectricalItems={handleClearAllElectricalItems}
       />
 
-      <CatalogManagerModal
-        open={catalogModalOpen}
-        initialType={catalogInitialType}
-        targetSceneObject={catalogTargetObj}
-        items={customItems}
-        loading={customItemsLoading}
-        loadError={customItemsError}
-        onItemsChange={applyCustomCatalogItems}
-        onPlaceInScene={handlePlaceCatalogItemInScene}
-        onPlaceVariantInScene={(variant) => {
-          handlePlaceVariantInScene(variant);
-          setCatalogModalOpen(false);
-        }}
-        onReplaceSceneVariant={(objectId, variant) => {
-          handleReplaceObject(objectId, variant.id);
-          setCatalogModalOpen(false);
-          setCatalogTargetObj(null);
-        }}
-        onBuiltInCatalogChange={() => setCatalogVersion((v) => v + 1)}
-        onReplaceSceneObject={(objectId, item) => {
-          handleReplaceObject(objectId, item.id);
-          setCatalogModalOpen(false);
-          setCatalogTargetObj(null);
-        }}
-        onClose={handleCloseCatalogModal}
-      />
+      <DeferredModal>
+        <CatalogManagerModal
+          open={catalogModalOpen}
+          initialType={catalogInitialType}
+          targetSceneObject={catalogTargetObj}
+          items={customItems}
+          loading={customItemsLoading}
+          loadError={customItemsError}
+          onItemsChange={applyCustomCatalogItems}
+          onPlaceInScene={handlePlaceCatalogItemInScene}
+          onPlaceVariantInScene={(variant) => {
+            handlePlaceVariantInScene(variant);
+            setCatalogModalOpen(false);
+          }}
+          onReplaceSceneVariant={(objectId, variant) => {
+            handleReplaceObject(objectId, variant.id);
+            setCatalogModalOpen(false);
+            setCatalogTargetObj(null);
+          }}
+          onBuiltInCatalogChange={() => setCatalogVersion((v) => v + 1)}
+          onReplaceSceneObject={(objectId, item) => {
+            handleReplaceObject(objectId, item.id);
+            setCatalogModalOpen(false);
+            setCatalogTargetObj(null);
+          }}
+          onClose={handleCloseCatalogModal}
+        />
+      </DeferredModal>
 
-      <ApartmentStudioModal
-        open={studioModal.open}
-        mode={studioModal.mode}
-        initialProject={studioModal.project}
-        onSave={handleSaveApartment}
-        onDelete={handleDeleteApartment}
-        onClose={() => setStudioModal((prev) => ({ ...prev, open: false }))}
-      />
+      <DeferredModal>
+        <ApartmentStudioModal
+          open={studioModal.open}
+          mode={studioModal.mode}
+          initialProject={studioModal.project}
+          onSave={handleSaveApartment}
+          onDelete={handleDeleteApartment}
+          onClose={() => setStudioModal((prev) => ({ ...prev, open: false }))}
+        />
+      </DeferredModal>
 
-      <PrintablePlanModal
-        open={printPlanOpen}
-        activeApartment={activeApartment}
-        demoMeasurements={demoMeasurements}
-        onClose={() => setPrintPlanOpen(false)}
-      />
+      <DeferredModal>
+        <PrintablePlanModal
+          open={printPlanOpen}
+          activeApartment={activeApartment}
+          demoMeasurements={demoMeasurements}
+          onClose={() => setPrintPlanOpen(false)}
+        />
+      </DeferredModal>
     </main>
   );
 }

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Building2,
   Check,
@@ -324,15 +324,19 @@ export function ControlDock({
     return () => window.removeEventListener('pointerdown', onDocDown);
   }, [projectMenuOpen]);
 
-  const editedEntries = Object.entries(objectEdits);
+  const editedEntries = useMemo(() => Object.entries(objectEdits), [objectEdits]);
   const editedObjectsCount = editedEntries.length;
-  const groupedEdited = groupEditableIdsByType(editedEntries.map(([id]) => id));
-  const groupedAllEditable = groupEditableIdsByType(ALL_EDITABLE_IDS);
-  const placedEntries = editedEntries.filter(([id, e]) => isPlacedObjectId(id) && !e.deleted);
+  const placedEntries = useMemo(
+    () => editedEntries.filter(([id, edit]) => isPlacedObjectId(id) && !edit.deleted),
+    [editedEntries]
+  );
 
   // Keep checked IDs synchronized with currently edited objects and close panel when empty
   useEffect(() => {
-    setSelectedRestoreIds((prev) => prev.filter((id) => id in objectEdits));
+    setSelectedRestoreIds((prev) => {
+      const remaining = prev.filter((id) => id in objectEdits);
+      return remaining.length === prev.length ? prev : remaining;
+    });
     if (editedObjectsCount === 0) {
       setRestoreListOpen(false);
     }
@@ -897,7 +901,7 @@ export function ControlDock({
                     {restoreListOpen && (
                       <div className="border-t border-white/10 bg-[#141715] p-1.5">
                         <div className="max-h-48 space-y-2 overflow-y-auto pr-0.5">
-                          {groupedEdited.map((grp) => (
+                          {groupEditableIdsByType(editedEntries.map(([id]) => id)).map((grp) => (
                             <div key={grp.type} className="space-y-1">
                               <div className="flex items-center justify-between px-0.5 text-[9.5px] font-semibold tracking-wide text-[#93a699] uppercase">
                                 <span>{grp.info.label}</span>
@@ -2470,7 +2474,7 @@ export function ControlDock({
 
                       {catalogGroupsOpen && (
                         <div className="divide-y divide-white/8 border-t border-white/10 bg-[#141715]">
-                          {groupedAllEditable.map((grp) => {
+                          {groupEditableIdsByType(ALL_EDITABLE_IDS).map((grp) => {
                             const isOpen = openTypeGroup === grp.type;
                             const replacedInGroup = grp.ids.filter((id) =>
                               Boolean(objectEdits[id]?.variant)

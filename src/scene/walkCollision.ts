@@ -12,9 +12,6 @@ export const PLAYER_RADIUS = 0.22; // Narrow enough for 76 cm bathroom doorway &
 export const PLAYER_EYE_HEIGHT = 1.67; // Eye level (~167 cm) for a ~178 cm tall person
 
 const ET = APT.EXT_T;
-const VT = APT.VEST_T;
-const IT = APT.INT_T;
-const BWT = ROOM.WALL_T;
 
 /**
  * Bathroom local (lx, lz) -> Apartment world (wx, wz):
@@ -139,8 +136,10 @@ export function resolveWalkCollision(
   );
   let collided = px !== x || pz !== z;
 
-  // 4 relaxation iterations ensure clean resolution in tight corners & doorways
+  // Allow up to four passes in tight corners and doorways.
   for (let pass = 0; pass < 4; pass++) {
+    const startX = px;
+    const startZ = pz;
     for (let i = 0; i < WALK_COLLIDERS.length; i++) {
       const b = WALK_COLLIDERS[i];
       const closestX = Math.max(b.x0, Math.min(px, b.x1));
@@ -170,6 +169,8 @@ export function resolveWalkCollision(
         }
       }
     }
+    // A full pass with unchanged coordinates would repeat exactly.
+    if (Object.is(px, startX) && Object.is(pz, startZ)) break;
   }
 
   return { x: px, z: pz, collided };

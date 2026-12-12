@@ -1401,7 +1401,6 @@ export function buildApartmentShell(
 
   const H = APT.H;
   const ET = APT.EXT_T;
-  const IT = APT.INT_T;
 
   // =========================================================================
   // 1. STUDIO PLINTH + SOFT RADIAL CONTACT SHADOW UNDER FULL APARTMENT

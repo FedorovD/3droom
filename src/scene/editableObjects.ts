@@ -112,6 +112,14 @@ export function isPlacedObjectId(id: string): boolean {
   return id.startsWith('placed_');
 }
 
+export function pickPlacedEdits(edits: ObjectEditsMap): ObjectEditsMap {
+  const placed: ObjectEditsMap = {};
+  for (const [id, edit] of Object.entries(edits)) {
+    if (isPlacedObjectId(id)) placed[id] = edit;
+  }
+  return placed;
+}
+
 export function generatePlacedObjectId(): string {
   const bytes = new Uint8Array(6);
   if (typeof window !== 'undefined' && window.crypto?.getRandomValues) {
@@ -573,6 +581,18 @@ export function indexEditableObjects(scene: THREE.Scene): Map<string, THREE.Obje
     }
   });
   return map;
+}
+
+export function disposeEditableModels(index: Map<string, THREE.Object3D[]>): void {
+  for (const objects of index.values()) {
+    for (const obj of objects) {
+      const model = obj.userData.variantModelGroup as THREE.Group | undefined;
+      if (!model) continue;
+      obj.remove(model);
+      disposeVariantModelGroup(model);
+      delete obj.userData.variantModelGroup;
+    }
+  }
 }
 
 /**

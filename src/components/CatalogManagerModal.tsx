@@ -666,45 +666,28 @@ export function CatalogManagerModal({
 
   const totalCatalogCount = items.length + builtInProducts.length;
 
-  const countByType = useMemo(() => {
-    const counts = new Map<EditableObjectType, number>();
-    for (const t of EDITABLE_TYPE_ORDER) counts.set(t, 0);
-    for (const item of items) {
-      counts.set(item.type, (counts.get(item.type) ?? 0) + 1);
-    }
-    for (const variant of builtInProducts) {
-      counts.set(variant.type, (counts.get(variant.type) ?? 0) + 1);
-    }
-    return counts;
-  }, [items, builtInProducts]);
-
-  const filteredGroups = useMemo(() => {
-    const visible =
-      filterType === 'all' ? items : items.filter((i) => i.type === filterType);
-    const visibleBuiltIns =
-      filterType === 'all'
-        ? builtInProducts
-        : builtInProducts.filter((v) => v.type === filterType);
-    const groups: Array<{
+  const groupsByType = useMemo(() => {
+    const groups = new Map<EditableObjectType, {
       type: EditableObjectType;
       label: string;
       entries: CustomCatalogItem[];
       builtInEntries: ObjectVariantSpec[];
-    }> = [];
-    for (const t of EDITABLE_TYPE_ORDER) {
-      const entries = visible.filter((i) => i.type === t);
-      const builtInEntries = visibleBuiltIns.filter((v) => v.type === t);
-      if (entries.length > 0 || builtInEntries.length > 0) {
-        groups.push({
-          type: t,
-          label: EDITABLE_TYPE_META[t].label,
-          entries,
-          builtInEntries,
-        });
-      }
+    }>();
+    for (const type of EDITABLE_TYPE_ORDER) {
+      groups.set(type, { type, label: EDITABLE_TYPE_META[type].label, entries: [], builtInEntries: [] });
     }
+    for (const item of items) groups.get(item.type)?.entries.push(item);
+    for (const variant of builtInProducts) groups.get(variant.type)?.builtInEntries.push(variant);
     return groups;
-  }, [items, builtInProducts, filterType]);
+  }, [items, builtInProducts]);
+
+  const filteredGroups = useMemo(
+    () => Array.from(groupsByType.values()).filter((group) =>
+      (filterType === 'all' || group.type === filterType) &&
+      (group.entries.length > 0 || group.builtInEntries.length > 0)
+    ),
+    [groupsByType, filterType]
+  );
 
   if (!open) return null;
 
@@ -1915,7 +1898,8 @@ export function CatalogManagerModal({
                   Все ({totalCatalogCount})
                 </button>
                 {EDITABLE_TYPE_ORDER.map((t) => {
-                  const count = countByType.get(t) ?? 0;
+                  const group = groupsByType.get(t);
+                  const count = group ? group.entries.length + group.builtInEntries.length : 0;
                   const active = filterType === t;
                   return (
                     <button

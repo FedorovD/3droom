@@ -306,6 +306,8 @@ export function sanitizeCustomApartment(raw: unknown): CustomApartmentProject | 
   let designState: ApartmentDesignState | undefined;
   if (d.designState && typeof d.designState === 'object') {
     const ds = d.designState as Record<string, unknown>;
+    const wallPaints = sanitizeWallPaints(ds.wallPaints);
+    const electricalItems = sanitizeElectricalItems(ds.electricalItems);
     designState = {
       floorFinish:
         typeof ds.floorFinish === 'string' && VALID_FLOOR_FINISHES.has(ds.floorFinish)
@@ -330,12 +332,8 @@ export function sanitizeCustomApartment(raw: unknown): CustomApartmentProject | 
           ? (ds.lightingMode as ApartmentDesignState['lightingMode'])
           : DEFAULT_APARTMENT_DESIGN_STATE.lightingMode,
       objectEdits: sanitizeObjectEditsListToMap(ds.objectEdits),
-      ...(ds.wallPaints && Object.keys(sanitizeWallPaints(ds.wallPaints)).length > 0
-        ? { wallPaints: sanitizeWallPaints(ds.wallPaints) }
-        : {}),
-      ...(ds.electricalItems && sanitizeElectricalItems(ds.electricalItems).length > 0
-        ? { electricalItems: sanitizeElectricalItems(ds.electricalItems) }
-        : {}),
+      ...(Object.keys(wallPaints).length > 0 ? { wallPaints } : {}),
+      ...(electricalItems.length > 0 ? { electricalItems } : {}),
     };
   }
 

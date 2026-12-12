@@ -17,6 +17,12 @@ import {
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { hasIgnoredAncestor } from '../scene/raycastFilters';
+import { createCameraMotion, type CameraTransition } from '../scene/viewport/cameraMotion';
+import { createNavigationInput } from '../scene/viewport/navigationInput';
+import { createRenderLoop } from '../scene/viewport/renderLoop';
+import { bindViewportEvents } from '../scene/viewport/viewportEvents';
+import { createWebXR, createXrRig } from '../scene/viewport/webXR';
 import { buildBathroomScene, BathroomSceneController } from '../scene/buildBathroom';
 import { buildCustomApartmentScene } from '../scene/buildCustomApartment';
 import {
@@ -62,8 +68,6 @@ import {
 import {
   AvatarHeightCm,
   createScaleHumanAvatar,
-  createVrFootprintIndicator,
-  createVrHandController,
   getAvatarEyeHeightM,
 } from '../scene/vrAvatar';
 import {
@@ -192,14 +196,8 @@ interface BathroomViewportProps {
 }
 
 // Module-scope reusable math helpers (zero GC inside render loop)
-const _goalPos = new THREE.Vector3();
-const _goalTarget = new THREE.Vector3();
-const _walkForward = new THREE.Vector3();
-const _walkRight = new THREE.Vector3();
 const _raycaster = new THREE.Raycaster();
 const _ndc = new THREE.Vector2();
-const _floorPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
-const _floorHit = new THREE.Vector3();
 const _upAxis = new THREE.Vector3(0, 1, 0);
 const _dragPlane = new THREE.Plane();
 const _dragHit = new THREE.Vector3();
@@ -213,23 +211,6 @@ const _boxCenter = new THREE.Vector3();
 const _expandedHitBox = new THREE.Box3();
 const _boxHit = new THREE.Vector3();
 const _invParentQuat = new THREE.Quaternion();
-const _xrTempMat4 = new THREE.Matrix4();
-const _xrRayOrigin = new THREE.Vector3();
-const _xrRayDir = new THREE.Vector3();
-const _xrHeadPos = new THREE.Vector3();
-const _xrLocalHeadPos = new THREE.Vector3();
-const _xrLocalHeadQuat = new THREE.Quaternion();
-const _xrHeadQuat = new THREE.Quaternion();
-const _xrLocalCtrlPos = new THREE.Vector3();
-const _xrLocalCtrlQuat = new THREE.Quaternion();
-const _xrForward = new THREE.Vector3();
-const _xrRight = new THREE.Vector3();
-const _xrArcPrev = new THREE.Vector3();
-const _xrArcCurr = new THREE.Vector3();
-const VR_ARC_SEGMENTS = 24;
-const VR_COLOR_VALID = 0x9cb8a4;
-const VR_COLOR_INVALID = 0xd47a7a;
-
 function isMeshTransparent(obj: THREE.Object3D): boolean {
   const mat = (obj as THREE.Mesh).material;
   if (!mat) return false;
@@ -237,15 +218,6 @@ function isMeshTransparent(obj: THREE.Object3D): boolean {
     return mat.length > 0 && mat.every((m) => m.transparent && m.opacity < 0.72);
   }
   return Boolean(mat.transparent && mat.opacity < 0.72);
-}
-
-function hasIgnoredAncestor(obj: THREE.Object3D | null): boolean {
-  let cur: THREE.Object3D | null = obj;
-  while (cur) {
-    if (cur.userData?.ignoreRaycast) return true;
-    cur = cur.parent;
-  }
-  return false;
 }
 
 const WALK_KEYS = new Set([
@@ -465,12 +437,7 @@ export function BathroomViewport({
     shiftKey: boolean;
   }>({ clientX: 0, clientY: 0, inside: false, shiftKey: false });
 
-  const transitionRef = useRef<{
-    active: boolean;
-    pos: [number, number, number];
-    target: [number, number, number];
-    fov: number;
-  }>({
+  const transitionRef = useRef<CameraTransition>({
     active: false,
     pos: CAMERA_PRESETS[0].position,
     target: CAMERA_PRESETS[0].target,
@@ -1175,7 +1142,7 @@ export function BathroomViewport({
 
     const nav = bathroom.navigation;
     const navBounds = nav.bounds;
-    const navColliders = nav.colliders;
+    let disposed = false;
     const getPresetById = (id: string) =>
       nav.cameraPresets.find((p) => p.id === id) ?? nav.cameraPresets[0];
     const getActiveVrVp = (id: string) => findVrViewpointInList(nav.vrViewpoints, id);
@@ -1219,96 +1186,7 @@ export function BathroomViewport({
     bathroom.scene.add(measureRuler.group);
     measureRulerRef.current = measureRuler;
 
-    // VR Rig + Oculus Quest 2 parabolic teleport arc, floor reticle & subtle controller pointers
-    const vrRig = new THREE.Group();
-    vrRig.name = 'VRRig';
-    vrRig.userData.ignoreRaycast = true;
-    bathroom.scene.add(vrRig);
-
-    const vrTeleportMarker = new THREE.Group();
-    vrTeleportMarker.name = 'VRTeleportMarker';
-    vrTeleportMarker.visible = false;
-    vrTeleportMarker.userData.ignoreRaycast = true;
-
-    const vrTeleportGeo = new THREE.RingGeometry(0.175, 0.235, 36);
-    const vrTeleportMat = new THREE.MeshBasicMaterial({
-      color: VR_COLOR_VALID,
-      transparent: true,
-      opacity: 0.9,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    });
-    const vrTeleportRing = new THREE.Mesh(vrTeleportGeo, vrTeleportMat);
-    vrTeleportRing.rotation.x = -Math.PI / 2;
-    vrTeleportRing.position.y = 0.018;
-    vrTeleportRing.userData.ignoreRaycast = true;
-    vrTeleportMarker.add(vrTeleportRing);
-
-    const vrTeleportDotGeo = new THREE.CircleGeometry(0.068, 24);
-    const vrTeleportDotMat = new THREE.MeshBasicMaterial({
-      color: VR_COLOR_VALID,
-      transparent: true,
-      opacity: 0.55,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    });
-    const vrTeleportDot = new THREE.Mesh(vrTeleportDotGeo, vrTeleportDotMat);
-    vrTeleportDot.rotation.x = -Math.PI / 2;
-    vrTeleportDot.position.y = 0.02;
-    vrTeleportDot.userData.ignoreRaycast = true;
-    vrTeleportMarker.add(vrTeleportDot);
-    bathroom.scene.add(vrTeleportMarker);
-
-    const vrArcPositions = new Float32Array((VR_ARC_SEGMENTS + 1) * 3);
-    const vrArcPosAttr = new THREE.BufferAttribute(vrArcPositions, 3);
-    vrArcPosAttr.setUsage(THREE.DynamicDrawUsage);
-    const vrTeleportArcGeo = new THREE.BufferGeometry();
-    vrTeleportArcGeo.setAttribute('position', vrArcPosAttr);
-    const vrTeleportArcMat = new THREE.LineBasicMaterial({
-      color: VR_COLOR_VALID,
-      transparent: true,
-      opacity: 0.92,
-    });
-    const vrTeleportArc = new THREE.Line(vrTeleportArcGeo, vrTeleportArcMat);
-    vrTeleportArc.name = 'VRTeleportArc';
-    vrTeleportArc.frustumCulled = false;
-    vrTeleportArc.visible = false;
-    vrTeleportArc.userData.ignoreRaycast = true;
-    bathroom.scene.add(vrTeleportArc);
-
-    const vrRayGeo = new THREE.BufferGeometry().setFromPoints([
-      new THREE.Vector3(0, 0, 0),
-      new THREE.Vector3(0, 0, -0.24),
-    ]);
-    const vrRayMat = new THREE.LineBasicMaterial({
-      color: VR_COLOR_VALID,
-      transparent: true,
-      opacity: 0.42,
-    });
-    const maxAniso = renderer.capabilities.getMaxAnisotropy();
-    const xrControllers = [renderer.xr.getController(0), renderer.xr.getController(1)];
-    const xrCtrlHandedness: Array<'left' | 'right' | 'none' | null> = [null, null];
-    const xrHands = [
-      createVrHandController('left', maxAniso),
-      createVrHandController('right', maxAniso),
-    ];
-    const xrControllerLines = xrControllers.map((ctrl, idx) => {
-      const line = new THREE.Line(vrRayGeo, vrRayMat);
-      line.name = 'VRControllerTip';
-      line.visible = false;
-      line.userData.ignoreRaycast = true;
-      ctrl.add(line);
-
-      xrHands[idx].group.visible = false;
-      ctrl.add(xrHands[idx].group);
-
-      vrRig.add(ctrl);
-      return line;
-    });
-
-    // Subtle VR floor clearance ring beneath the user's head during Quest 2 sessions
-    const vrFootprint = createVrFootprintIndicator();
-    bathroom.scene.add(vrFootprint.group);
+    const xrRig = createXrRig(renderer, bathroom.scene);
 
     // Architectural Scale Human Avatar ("Гость / Масштабная фигура") toggleable in 3D & VR
     const scaleAvatar = createScaleHumanAvatar(avatarHeightCmRef.current);
@@ -1325,9 +1203,15 @@ export function BathroomViewport({
 
     // Mandatory Studio PBR Environment Map via RoomEnvironment + PMREMGenerator
     const pmremGenerator = new THREE.PMREMGenerator(renderer);
-    const envTarget = pmremGenerator.fromScene(new RoomEnvironment(), 0.04);
-    bathroom.scene.environment = envTarget.texture;
-    pmremGenerator.dispose();
+    const environment = new RoomEnvironment();
+    let envTarget: THREE.WebGLRenderTarget;
+    try {
+      envTarget = pmremGenerator.fromScene(environment, 0.04);
+      bathroom.scene.environment = envTarget.texture;
+    } finally {
+      environment.dispose();
+      pmremGenerator.dispose();
+    }
 
     const oneShotCam = restoreCameraOnceRef?.current ?? null;
     if (restoreCameraOnceRef) {
@@ -1368,76 +1252,14 @@ export function BathroomViewport({
       renderer.compile(bathroom.scene, camera);
     }
 
-    const savedWalkSafe = savedCam.walk
-      ? nav.resolveWalkCollision(savedCam.walk.x, savedCam.walk.z)
-      : null;
-    const defaultWalkVp = nav.vrViewpoints[0];
-
-    // First-person walkthrough state
-    const walkState = {
-      x: savedWalkSafe ? savedWalkSafe.x : defaultWalkVp.x,
-      z: savedWalkSafe ? savedWalkSafe.z : defaultWalkVp.z,
-      eyeY: getEyeHeight(),
-      yaw: savedCam.walk?.yaw ?? defaultWalkVp.initialYaw,
-      pitch: savedCam.walk?.pitch ?? 0,
-      targetYaw: savedCam.walk?.yaw ?? defaultWalkVp.initialYaw,
-      targetPitch: savedCam.walk?.pitch ?? 0,
-      vx: 0,
-      vz: 0,
-      bobPhase: 0,
-      clickTarget: null as { x: number; z: number } | null,
-      stuckTime: 0,
-      keys: new Set<string>(),
-      isDragging: false,
-      dragMoved: false,
-      downX: 0,
-      downY: 0,
-      lastX: 0,
-      lastY: 0,
-      pointerId: null as number | null,
-      lastRoom: '',
-    };
+    const motion = createCameraMotion({
+      camera, controls, nav, savedCam, startFov, walkMarker, getEyeHeight, isSoftwareGl,
+      onRoomChange: (room) => onRoomChangeRef.current(room),
+    });
+    const { walkState, panoState, savedWalkSafe } = motion;
 
     const persistedCamCache: PersistedCameraState = { ...savedCam };
     let lastCamSaveTime = 0;
-
-    // VR 360° panoramic state + WebXR (Oculus Quest 2) session state
-    const panoState = {
-      x: defaultWalkVp.x,
-      z: defaultWalkVp.z,
-      yaw: defaultWalkVp.initialYaw,
-      prevOrbitFov: startFov,
-      isDragging: false,
-      lastX: 0,
-      lastY: 0,
-      pointerId: null as number | null,
-    };
-
-    const xrOptions = new URLSearchParams(window.location.search);
-    const xrScale = xrOptions.get('xrScale') === '0.8' ? 0.8 : 1;
-    const xrStats = xrOptions.get('xrStats') === '1';
-    let lastXrStatsMs = 0;
-    const xrPointLights = xrOptions.get('xrLights') !== 'off';
-    type RateAwareSession = XRSession & {
-      frameRate?: number;
-      supportedFrameRates?: Float32Array;
-      updateTargetFrameRate?: (rate: number) => Promise<void>;
-    };
-    let xrPresenting = false;
-    let activeXrSession: RateAwareSession | null = null;
-    let xrHasLocalHeadPose = false;
-    let xrNeedsInitialAlign = false;
-    let xrTeleportValid = false;
-    let xrTeleportArmed = false;
-    let xrTeleportX = panoState.x;
-    let xrTeleportZ = panoState.z;
-    let xrWalkVx = 0;
-    let xrWalkVz = 0;
-    let xrSnapReady = true;
-    let xrCycleBtnLatch = false;
-    let xrActiveAimCtrl = 1;
-    let xrLastRoom = '';
-    let xrLastTime = performance.now();
 
     // Lightweight zero-GC FPS tracker (measures real active cadence in both desktop & WebXR loops)
     let fpsLastFrameMs = 0;
@@ -1457,7 +1279,7 @@ export function BathroomViewport({
       const gap = fpsLastFrameMs > 0 ? frameNow - fpsLastFrameMs : 0;
       fpsLastFrameMs = frameNow;
 
-      if (gap > 1 && (xrPresenting || gap < 250)) {
+      if (gap > 1 && (xr.presenting || gap < 250)) {
         fpsAccumMs += gap;
         fpsFrameCount += 1;
         if (fpsAccumMs >= 250) {
@@ -1473,7 +1295,7 @@ export function BathroomViewport({
       } else {
         fpsAccumMs = 0;
         fpsFrameCount = 0;
-        if (!xrPresenting && !fpsHasRealCadence) {
+        if (!xr.presenting && !fpsHasRealCadence) {
           const drawMs = Math.max(16.67, performance.now() - drawStartMs);
           const est = Math.max(1, Math.min(60, Math.round(1000 / drawMs)));
           if (est !== lastDisplayedFps) {
@@ -1489,7 +1311,7 @@ export function BathroomViewport({
         onVrGyroStatusRef.current(status);
       },
       onSensorUpdate: () => {
-        if (vrPanoModeRef.current && !xrPresenting) {
+        if (vrPanoModeRef.current && !xr.presenting) {
           requestRender();
         }
       },
@@ -1503,7 +1325,7 @@ export function BathroomViewport({
     });
 
     const persistCurrentCamera = (force = false) => {
-      if (vrPanoModeRef.current || xrPresenting) return;
+      if (vrPanoModeRef.current || xr.presenting) return;
       const now = performance.now();
       if (!force && now - lastCamSaveTime < 350) return;
       lastCamSaveTime = now;
@@ -1669,10 +1491,10 @@ export function BathroomViewport({
 
       const currentEyeY = getEyeHeight();
       const roomForWrist = nav.getRoomNameAt(panoState.x, panoState.z);
-      xrHands[0].setWristInfo(roomForWrist, avatarHeightCmRef.current);
-      xrHands[1].setWristInfo(roomForWrist, avatarHeightCmRef.current);
+      xrRig.xrHands[0].setWristInfo(roomForWrist, avatarHeightCmRef.current);
+      xrRig.xrHands[1].setWristInfo(roomForWrist, avatarHeightCmRef.current);
 
-      if (vrPanoModeRef.current && !xrPresenting) {
+      if (vrPanoModeRef.current && !xr.presenting) {
         camera.position.y = currentEyeY;
       } else if (walkModeRef.current) {
         walkState.eyeY = currentEyeY;
@@ -1707,9 +1529,9 @@ export function BathroomViewport({
 
       let sx = navBounds.centerX;
       let sz = navBounds.centerZ;
-      if (walkModeRef.current || vrPanoModeRef.current || xrPresenting) {
-        const originX = xrPresenting ? _xrHeadPos.x : camPos.x;
-        const originZ = xrPresenting ? _xrHeadPos.z : camPos.z;
+      if (walkModeRef.current || vrPanoModeRef.current || xr.presenting) {
+        const originX = xr.presenting ? xr.headPosition.x : camPos.x;
+        const originZ = xr.presenting ? xr.headPosition.z : camPos.z;
         sx = originX + dirX * 1.55;
         sz = originZ + dirZ * 1.55;
       } else {
@@ -1749,8 +1571,8 @@ export function BathroomViewport({
         THREE.MathUtils.clamp(sx, avMinX, avMaxX),
         THREE.MathUtils.clamp(sz, avMinZ, avMaxZ)
       );
-      const lookFromX = xrPresenting ? _xrHeadPos.x : camPos.x;
-      const lookFromZ = xrPresenting ? _xrHeadPos.z : camPos.z;
+      const lookFromX = xr.presenting ? xr.headPosition.x : camPos.x;
+      const lookFromZ = xr.presenting ? xr.headPosition.z : camPos.z;
       const faceYawRad = Math.atan2(lookFromX - safe.x, lookFromZ - safe.z);
       const snappedDeg = Math.round(((faceYawRad * 180) / Math.PI) / 5) * 5;
       const rotY = normalizeRotationDeg(snappedDeg === 0 ? 0 : snappedDeg);
@@ -1876,99 +1698,10 @@ export function BathroomViewport({
       };
     }
 
-    const syncWalkMode = (enabled: boolean) => {
-      walkState.keys.clear();
-      walkState.isDragging = false;
-      walkState.pointerId = null;
-      walkState.clickTarget = null;
-      walkState.vx = 0;
-      walkState.vz = 0;
-      walkState.stuckTime = 0;
-      walkMarker.visible = false;
-
-      if (enabled) {
-        transitionRef.current.active = false;
-        controls.enabled = false;
-        const pose = nav.getInitialWalkPose(
-          camera.position,
-          controls.target,
-          activePresetRef.current
-        );
-        walkState.x = pose.x;
-        walkState.z = pose.z;
-        walkState.eyeY = getEyeHeight();
-        walkState.yaw = pose.yaw;
-        walkState.targetYaw = pose.yaw;
-        walkState.pitch = pose.pitch;
-        walkState.targetPitch = pose.pitch;
-        walkState.bobPhase = 0;
-
-        camera.rotation.order = 'YXZ';
-        camera.position.set(walkState.x, walkState.eyeY, walkState.z);
-        camera.rotation.set(walkState.pitch, walkState.yaw, 0, 'YXZ');
-        camera.fov = 60;
-        camera.updateProjectionMatrix();
-
-        const room = nav.getRoomNameAt(walkState.x, walkState.z);
-        walkState.lastRoom = room;
-        onRoomChangeRef.current(room);
-      } else {
-        // Place OrbitControls target directly ahead of current walk look direction
-        _walkForward.set(
-          -Math.sin(walkState.yaw) * Math.cos(walkState.pitch),
-          Math.sin(walkState.pitch),
-          -Math.cos(walkState.yaw) * Math.cos(walkState.pitch)
-        );
-        controls.target.copy(camera.position).addScaledVector(_walkForward, 1.6);
-        controls.enabled = true;
-        controls.update();
-      }
+    syncWalkModeRef.current = (enabled) => {
+      motion.setWalkMode(enabled, transitionRef.current, activePresetRef.current);
       persistCurrentCamera(true);
       requestRender();
-    };
-    syncWalkModeRef.current = syncWalkMode;
-
-    // Authoritative world head pose from vrRig.matrixWorld + XRFrame viewerPose (never stale ArrayCamera)
-    const refreshXrWorldHead = () => {
-      vrRig.updateMatrixWorld(true);
-      if (xrHasLocalHeadPose) {
-        _xrHeadPos.copy(_xrLocalHeadPos).applyMatrix4(vrRig.matrixWorld);
-        _xrHeadQuat.copy(vrRig.quaternion).multiply(_xrLocalHeadQuat);
-      } else {
-        _xrHeadPos.set(vrRig.position.x, getEyeHeight(), vrRig.position.z);
-        _xrHeadQuat.copy(vrRig.quaternion);
-      }
-    };
-
-    const teleportXrHeadTo = (targetX: number, targetZ: number, nextYaw?: number) => {
-      const safe = nav.resolveWalkCollision(targetX, targetZ);
-      if (nextYaw !== undefined) {
-        vrRig.rotation.set(0, nextYaw, 0);
-      }
-      refreshXrWorldHead();
-      vrRig.position.x += safe.x - _xrHeadPos.x;
-      vrRig.position.z += safe.z - _xrHeadPos.z;
-      refreshXrWorldHead();
-      panoState.x = _xrHeadPos.x;
-      panoState.z = _xrHeadPos.z;
-      xrWalkVx = 0;
-      xrWalkVz = 0;
-      const room = nav.getRoomNameAt(panoState.x, panoState.z);
-      if (room !== xrLastRoom) {
-        xrLastRoom = room;
-        onRoomChangeRef.current(room);
-      }
-      shadowDirtyRef.current = true;
-    };
-
-    const isPointBlockedByWall = (x: number, z: number): boolean => {
-      for (let i = 0; i < navColliders.length; i++) {
-        const b = navColliders[i];
-        if (x >= b.x0 + 0.01 && x <= b.x1 - 0.01 && z >= b.z0 + 0.01 && z <= b.z1 - 0.01) {
-          return true;
-        }
-      }
-      return false;
     };
 
     const placePanoAtViewpoint = (id: string) => {
@@ -1978,8 +1711,8 @@ export function BathroomViewport({
       panoState.z = safe.z;
       panoState.yaw = vp.initialYaw;
 
-      if (xrPresenting) {
-        teleportXrHeadTo(safe.x, safe.z, vp.initialYaw);
+      if (xr.presenting) {
+        xr.teleport(safe.x, safe.z, vp.initialYaw);
       } else if (vrPanoModeRef.current) {
         camera.position.set(safe.x, getEyeHeight(), safe.z);
         gyroController.recenter(vp.initialYaw);
@@ -1995,8 +1728,8 @@ export function BathroomViewport({
 
     recenterVrRef.current = () => {
       const vp = getActiveVrVp(vrViewpointRef.current);
-      if (xrPresenting) {
-        teleportXrHeadTo(panoState.x, panoState.z, vp.initialYaw);
+      if (xr.presenting) {
+        xr.teleport(panoState.x, panoState.z, vp.initialYaw);
       } else {
         gyroController.recenter(vp.initialYaw);
         requestRender();
@@ -2029,13 +1762,11 @@ export function BathroomViewport({
         requestRender();
       } else {
         gyroController.stop();
-        if (activeXrSession) {
-          void activeXrSession.end().catch(() => {});
-        }
+        void xr.exitWebXR();
         // Exit cleanly back to Orbit Controls facing the current panoramic look direction
         if (!walkModeRef.current) {
-          camera.getWorldDirection(_walkForward);
-          controls.target.copy(camera.position).addScaledVector(_walkForward, 1.8);
+          camera.getWorldDirection(_camDir);
+          controls.target.copy(camera.position).addScaledVector(_camDir, 1.8);
           camera.fov = Math.max(35, Math.min(65, panoState.prevOrbitFov || 48));
           camera.updateProjectionMatrix();
           controls.enabled = true;
@@ -2048,568 +1779,23 @@ export function BathroomViewport({
 
     syncVrPanoModeRef.current = syncVrPanoMode;
 
-    // Track controller handedness so teleport arc attaches to the right hand (or active hand)
-    const handleXrConnected = (ctrlIdx: number) => (event: { data?: XRInputSource }) => {
-      const hand = event.data?.handedness ?? 'none';
-      xrCtrlHandedness[ctrlIdx] = hand;
-      if (hand === 'right' || xrCtrlHandedness[xrActiveAimCtrl] !== 'right') {
-        xrActiveAimCtrl = ctrlIdx;
-      }
-      xrHands[ctrlIdx].setHandedness(hand === 'left' ? 'left' : 'right');
-      xrHands[ctrlIdx].group.visible = xrPresenting;
-      xrControllerLines[ctrlIdx].visible = xrPresenting;
-    };
-
-    const handleXrDisconnected = (ctrlIdx: number) => () => {
-      xrCtrlHandedness[ctrlIdx] = null;
-      xrHands[ctrlIdx].group.visible = false;
-      xrControllerLines[ctrlIdx].visible = false;
-      if (xrActiveAimCtrl === ctrlIdx) {
-        const other = ctrlIdx === 0 ? 1 : 0;
-        if (xrCtrlHandedness[other] !== null) {
-          xrActiveAimCtrl = other;
-        }
-      }
-    };
-
-    // Quest 2 Controller trigger -> instant floor teleport to aimed valid point
-    const handleXrSelectStart = (ctrlIdx: number) => () => {
-      if (!xrPresenting) return;
-      // Right controller (or active aim controller) trigger teleports when aiming at valid floor
-      if (xrCtrlHandedness[ctrlIdx] === 'right' || xrCtrlHandedness[xrActiveAimCtrl] !== 'right') {
-        xrActiveAimCtrl = ctrlIdx;
-      }
-      if (xrTeleportValid) {
-        xrTeleportArmed = false;
-        teleportXrHeadTo(xrTeleportX, xrTeleportZ);
-      }
-    };
-
-    const xrConnectedHandlers = [handleXrConnected(0), handleXrConnected(1)];
-    const xrDisconnectedHandlers = [handleXrDisconnected(0), handleXrDisconnected(1)];
-    const xrSelectHandlers = [handleXrSelectStart(0), handleXrSelectStart(1)];
-    xrControllers[0].addEventListener('connected', xrConnectedHandlers[0]);
-    xrControllers[1].addEventListener('connected', xrConnectedHandlers[1]);
-    xrControllers[0].addEventListener('disconnected', xrDisconnectedHandlers[0]);
-    xrControllers[1].addEventListener('disconnected', xrDisconnectedHandlers[1]);
-    xrControllers[0].addEventListener('selectstart', xrSelectHandlers[0]);
-    xrControllers[1].addEventListener('selectstart', xrSelectHandlers[1]);
-
-    // Dedicated 72/90Hz stereoscopic WebXR frame loop (active ONLY while Quest 2 VR session is presenting)
-    const xrRenderFrame = (now: number, frame?: XRFrame) => {
-      if (disposed || !xrPresenting) return;
-      const dt = Math.min(Math.max((now - xrLastTime) / 1000, 0.001), 0.05);
-      xrLastTime = now;
-
-      const session = renderer.xr.getSession();
-      const refSpace = renderer.xr.getReferenceSpace();
-
-      // 1. Read authoritative current-frame headset pose directly from WebXR frame
-      if (frame && refSpace) {
-        const viewerPose = frame.getViewerPose(refSpace);
-        if (viewerPose) {
-          const lp = viewerPose.transform.position;
-          const lo = viewerPose.transform.orientation;
-          _xrLocalHeadPos.set(lp.x, lp.y, lp.z);
-          _xrLocalHeadQuat.set(lo.x, lo.y, lo.z, lo.w);
-          xrHasLocalHeadPose = true;
-        }
-      }
-
-      refreshXrWorldHead();
-
-      // On first valid XR pose, center user's actual eyes on the chosen room viewpoint
-      if (xrNeedsInitialAlign && xrHasLocalHeadPose) {
-        xrNeedsInitialAlign = false;
-        teleportXrHeadTo(panoState.x, panoState.z, panoState.yaw);
-      }
-
-      if (session) {
-        let leftX = 0;
-        let leftY = 0;
-        let rightX = 0;
-        let rightY = 0;
-        let leftTrigger = 0;
-        let leftGrip = 0;
-        let rightTrigger = 0;
-        let rightGrip = 0;
-        let hasRightController = false;
-        let cyclePressed = false;
-        let aimInputSource: XRInputSource | null = null;
-
-        for (let i = 0; i < session.inputSources.length; i++) {
-          const src = session.inputSources[i];
-          const gp = src.gamepad;
-
-          if (src.handedness === 'right') {
-            hasRightController = true;
-            aimInputSource = src;
-          } else if (!aimInputSource && src.targetRayMode === 'tracked-pointer') {
-            aimInputSource = src;
-          }
-
-          if (!gp || !gp.axes) continue;
-
-          // Quest 2 Touch thumbsticks map to axes[2] (X) and axes[3] (Y)
-          const axX = gp.axes.length >= 4 ? gp.axes[2] : gp.axes[0] ?? 0;
-          const axY = gp.axes.length >= 4 ? gp.axes[3] : gp.axes[1] ?? 0;
-          const trigVal = gp.buttons[0]?.value ?? (gp.buttons[0]?.pressed ? 1 : 0);
-          const gripVal = gp.buttons[1]?.value ?? (gp.buttons[1]?.pressed ? 1 : 0);
-
-          if (src.handedness === 'left') {
-            leftX = axX;
-            leftY = axY;
-            leftTrigger = trigVal;
-            leftGrip = gripVal;
-          } else if (src.handedness === 'right') {
-            rightX = axX;
-            rightY = axY;
-            rightTrigger = trigVal;
-            rightGrip = gripVal;
-          } else if (!hasRightController) {
-            leftX = axX;
-            leftY = axY;
-            leftTrigger = trigVal;
-            leftGrip = gripVal;
-          }
-
-          // Button A / X (index 4 on Quest 2 Touch) cycles apartment room viewpoints
-          if (gp.buttons.length > 4 && gp.buttons[4]?.pressed) {
-            cyclePressed = true;
-          }
-        }
-
-        // 2. Left thumbstick -> smooth Walk-Mode-like locomotion along headset gaze with wall collision
-        const rawMag = Math.hypot(leftX, leftY);
-        let targetVx = 0;
-        let targetVz = 0;
-        if (rawMag > 0.18) {
-          const normMag = Math.min(1, (rawMag - 0.18) / (1 - 0.18));
-          const curvedMag = Math.pow(normMag, 1.35);
-          const inputRight = (leftX / rawMag) * curvedMag;
-          const inputFwd = (-leftY / rawMag) * curvedMag;
-
-          _xrForward.set(0, 0, -1).applyQuaternion(_xrHeadQuat);
-          _xrForward.y = 0;
-          if (_xrForward.lengthSq() > 1e-5) {
-            _xrForward.normalize();
-            _xrRight.crossVectors(_xrForward, _upAxis).normalize();
-            const maxWalkSpeed = 1.65;
-            targetVx = (_xrForward.x * inputFwd + _xrRight.x * inputRight) * maxWalkSpeed;
-            targetVz = (_xrForward.z * inputFwd + _xrRight.z * inputRight) * maxWalkSpeed;
-          }
-        }
-
-        xrWalkVx = THREE.MathUtils.damp(xrWalkVx, targetVx, 11, dt);
-        xrWalkVz = THREE.MathUtils.damp(xrWalkVz, targetVz, 11, dt);
-        if (Math.hypot(xrWalkVx, xrWalkVz) < 0.004) {
-          xrWalkVx = 0;
-          xrWalkVz = 0;
-        }
-
-        if (xrWalkVx !== 0 || xrWalkVz !== 0) {
-          const desiredX = _xrHeadPos.x + xrWalkVx * dt;
-          const desiredZ = _xrHeadPos.z + xrWalkVz * dt;
-          const safe = nav.resolveWalkCollision(desiredX, desiredZ);
-          vrRig.position.x += safe.x - _xrHeadPos.x;
-          vrRig.position.z += safe.z - _xrHeadPos.z;
-          refreshXrWorldHead();
-          panoState.x = _xrHeadPos.x;
-          panoState.z = _xrHeadPos.z;
-          const room = nav.getRoomNameAt(panoState.x, panoState.z);
-          if (room !== xrLastRoom) {
-            xrLastRoom = room;
-            onRoomChangeRef.current(room);
-          }
-        }
-
-        // 3. Right thumbstick UP -> parabolic floor teleport aim; release stick -> teleport!
-        //    Right thumbstick LEFT/RIGHT (when not pushing up) -> 30° snap-turn around head
-        const pushingTeleportUp = rightY < -0.5 && Math.abs(rightX) < 0.62;
-        const previewingTeleport = rightY < -0.26 && Math.abs(rightX) < 0.68;
-        const canceledTeleport = rightY > 0.45;
-
-        if (pushingTeleportUp) {
-          xrTeleportArmed = true;
-        } else if (canceledTeleport) {
-          xrTeleportArmed = false;
-        }
-
-        // Snap-turn only when NOT aiming teleport
-        if (!xrTeleportArmed && rightY > -0.35) {
-          if (Math.abs(rightX) > 0.65 && xrSnapReady) {
-            xrSnapReady = false;
-            const angle = rightX > 0 ? -Math.PI / 6 : Math.PI / 6;
-            const headX = _xrHeadPos.x;
-            const headZ = _xrHeadPos.z;
-            vrRig.rotation.y += angle;
-            refreshXrWorldHead();
-            vrRig.position.x += headX - _xrHeadPos.x;
-            vrRig.position.z += headZ - _xrHeadPos.z;
-            refreshXrWorldHead();
-            const safeAfterTurn = nav.resolveWalkCollision(_xrHeadPos.x, _xrHeadPos.z);
-            vrRig.position.x += safeAfterTurn.x - _xrHeadPos.x;
-            vrRig.position.z += safeAfterTurn.z - _xrHeadPos.z;
-            refreshXrWorldHead();
-            panoState.x = _xrHeadPos.x;
-            panoState.z = _xrHeadPos.z;
-            shadowDirtyRef.current = true;
-          } else if (Math.abs(rightX) < 0.25) {
-            xrSnapReady = true;
-          }
-        }
-
-        // 4. A / X button cycles curated room viewpoints cleanly inside the apartment
-        if (cyclePressed && !xrCycleBtnLatch) {
-          xrCycleBtnLatch = true;
-          xrTeleportArmed = false;
-          const idx = nav.vrViewpoints.findIndex((v) => v.id === vrViewpointRef.current);
-          const nextVp = nav.vrViewpoints[(idx + 1) % nav.vrViewpoints.length];
-          vrViewpointRef.current = nextVp.id;
-          onVrViewpointChangeRef.current(nextVp.id);
-          placePanoAtViewpoint(nextVp.id);
-        } else if (!cyclePressed) {
-          xrCycleBtnLatch = false;
-        }
-
-        // 5. Parabolic floor teleport arc from right controller (or active tracked controller)
-        xrTeleportValid = false;
-        let hasAimOrigin = false;
-        let hitSomething = false;
-        let hitX = 0;
-        let hitZ = 0;
-
-        if (frame && refSpace && aimInputSource?.targetRaySpace) {
-          const rayPose = frame.getPose(aimInputSource.targetRaySpace, refSpace);
-          if (rayPose) {
-            const p = rayPose.transform.position;
-            const o = rayPose.transform.orientation;
-            _xrLocalCtrlPos.set(p.x, p.y, p.z);
-            _xrLocalCtrlQuat.set(o.x, o.y, o.z, o.w);
-            _xrRayOrigin.copy(_xrLocalCtrlPos).applyMatrix4(vrRig.matrixWorld);
-            _xrRayDir
-              .set(0, 0, -1)
-              .applyQuaternion(_xrLocalCtrlQuat)
-              .applyQuaternion(vrRig.quaternion)
-              .normalize();
-            hasAimOrigin = true;
-          }
-        }
-
-        if (!hasAimOrigin && session.inputSources.length > 0) {
-          const rightIdx = xrCtrlHandedness[0] === 'right' ? 0 : xrCtrlHandedness[1] === 'right' ? 1 : xrActiveAimCtrl;
-          const aimCtrl = xrControllers[rightIdx] ?? xrControllers[0];
-          if (aimCtrl) {
-            _xrTempMat4.identity().extractRotation(aimCtrl.matrixWorld);
-            _xrRayOrigin.setFromMatrixPosition(aimCtrl.matrixWorld);
-            _xrRayDir.set(0, 0, -1).applyMatrix4(_xrTempMat4).normalize();
-            hasAimOrigin = true;
-          }
-        }
-
-        if (hasAimOrigin) {
-          xrControllerLines[0].visible = xrCtrlHandedness[0] !== null;
-          xrControllerLines[1].visible = xrCtrlHandedness[1] !== null;
-
-          const speed0 = 6.2;
-          const gravity = -9.8;
-          const stepDt = 0.062;
-          const vx = _xrRayDir.x * speed0;
-          const vy = _xrRayDir.y * speed0;
-          const vz = _xrRayDir.z * speed0;
-
-          let blockedByWall = false;
-          let arcEndIdx = VR_ARC_SEGMENTS;
-          _xrArcPrev.copy(_xrRayOrigin);
-          vrArcPositions[0] = _xrRayOrigin.x;
-          vrArcPositions[1] = _xrRayOrigin.y;
-          vrArcPositions[2] = _xrRayOrigin.z;
-
-          for (let s = 1; s <= VR_ARC_SEGMENTS; s++) {
-            const t = s * stepDt;
-            const px = _xrRayOrigin.x + vx * t;
-            const py = _xrRayOrigin.y + vy * t + 0.5 * gravity * t * t;
-            const pz = _xrRayOrigin.z + vz * t;
-            _xrArcCurr.set(px, py, pz);
-
-            // Stop arc if it hits a solid architectural wall mid-flight
-            if (
-              s >= 2 &&
-              py > 0.04 &&
-              py < 2.65 &&
-              Math.hypot(px - _xrRayOrigin.x, pz - _xrRayOrigin.z) > 0.22 &&
-              isPointBlockedByWall(px, pz)
-            ) {
-              blockedByWall = true;
-              hitSomething = true;
-              hitX = px;
-              hitZ = pz;
-              arcEndIdx = s;
-              vrArcPositions[s * 3] = px;
-              vrArcPositions[s * 3 + 1] = py;
-              vrArcPositions[s * 3 + 2] = pz;
-              break;
-            }
-
-            // Intersect walkable floor plane y = 0.018
-            if (py <= 0.018 && _xrArcPrev.y > 0.018) {
-              const frac = (_xrArcPrev.y - 0.018) / Math.max(_xrArcPrev.y - py, 1e-4);
-              hitX = _xrArcPrev.x + (px - _xrArcPrev.x) * frac;
-              hitZ = _xrArcPrev.z + (pz - _xrArcPrev.z) * frac;
-              hitSomething = true;
-              arcEndIdx = s;
-              vrArcPositions[s * 3] = hitX;
-              vrArcPositions[s * 3 + 1] = 0.018;
-              vrArcPositions[s * 3 + 2] = hitZ;
-              break;
-            }
-
-            vrArcPositions[s * 3] = px;
-            vrArcPositions[s * 3 + 1] = Math.max(0.018, py);
-            vrArcPositions[s * 3 + 2] = pz;
-            _xrArcPrev.copy(_xrArcCurr);
-          }
-
-          if (hitSomething && !blockedByWall) {
-            const distFromHead = Math.hypot(hitX - _xrHeadPos.x, hitZ - _xrHeadPos.z);
-            if (distFromHead > 0.18 && distFromHead < 9.5 && nav.isInsideApartment(hitX, hitZ)) {
-              const safe = nav.resolveWalkCollision(hitX, hitZ);
-              const shift = Math.hypot(safe.x - hitX, safe.z - hitZ);
-              if (shift < 0.34 && nav.isInsideApartment(safe.x, safe.z)) {
-                xrTeleportValid = true;
-                xrTeleportX = safe.x;
-                xrTeleportZ = safe.z;
-              }
-            }
-          }
-
-          // Release right thumbstick after pushing UP -> execute teleport immediately!
-          if (xrTeleportArmed && rightY > -0.24) {
-            xrTeleportArmed = false;
-            if (xrTeleportValid) {
-              teleportXrHeadTo(xrTeleportX, xrTeleportZ);
-            }
-          }
-
-          // Visual feedback: full bright parabolic arc & floor ring when pushing right stick up;
-          // subtle aiming dot when pointing at valid floor while browsing
-          const showFullTeleportUi = xrTeleportArmed || previewingTeleport;
-          if (showFullTeleportUi) {
-            vrTeleportArcGeo.setDrawRange(0, arcEndIdx + 1);
-            vrArcPosAttr.needsUpdate = true;
-            const colorHex = xrTeleportValid ? VR_COLOR_VALID : VR_COLOR_INVALID;
-            vrTeleportArcMat.color.setHex(colorHex);
-            vrTeleportArcMat.opacity = xrTeleportValid ? 0.92 : 0.65;
-            vrTeleportArc.visible = true;
-
-            vrTeleportMat.color.setHex(colorHex);
-            vrTeleportMat.opacity = xrTeleportValid ? 0.92 : 0.58;
-            vrTeleportDotMat.color.setHex(colorHex);
-            vrTeleportDotMat.opacity = xrTeleportValid ? 0.55 : 0.32;
-            vrTeleportRing.visible = true;
-            vrTeleportMarker.visible = hitSomething;
-            if (xrTeleportValid) {
-              vrTeleportMarker.position.set(xrTeleportX, 0, xrTeleportZ);
-            } else if (hitSomething) {
-              vrTeleportMarker.position.set(hitX, 0, hitZ);
-            }
-          } else {
-            vrTeleportArc.visible = false;
-            if (xrTeleportValid) {
-              vrTeleportDotMat.color.setHex(VR_COLOR_VALID);
-              vrTeleportDotMat.opacity = 0.35;
-              vrTeleportRing.visible = false;
-              vrTeleportMarker.position.set(xrTeleportX, 0, xrTeleportZ);
-              vrTeleportMarker.visible = true;
-            } else {
-              vrTeleportMarker.visible = false;
-            }
-          }
-        } else {
-          vrTeleportArc.visible = false;
-          vrTeleportMarker.visible = false;
-        }
-
-        // 6. Animate stylized VR hands (finger curl on trigger/grip, pointer when aiming teleport)
-        const activeRoomName = xrLastRoom || nav.getRoomNameAt(_xrHeadPos.x, _xrHeadPos.z);
-        for (let c = 0; c < 2; c++) {
-          const hand = xrCtrlHandedness[c];
-          const isConnected = hand !== null;
-          xrHands[c].group.visible = isConnected;
-          if (!isConnected) continue;
-          const isLeft = hand === 'left';
-          const isAimHand =
-            (xrTeleportArmed || previewingTeleport) &&
-            (hand === 'right' || (xrCtrlHandedness[0] !== 'right' && xrCtrlHandedness[1] !== 'right' && c === xrActiveAimCtrl));
-          xrHands[c].setPose(
-            isLeft ? leftTrigger : rightTrigger,
-            isLeft ? leftGrip : rightGrip,
-            isAimHand,
-            dt
-          );
-          if (isLeft) {
-            xrHands[c].setWristInfo(activeRoomName, avatarHeightCmRef.current);
-          } else {
-            xrHands[c].setWristFps(lastDisplayedFps, activeXrSession?.frameRate ?? 0);
-          }
-        }
-      }
-
-      // 7. Keep personal VR floor clearance ring aligned directly under headset gaze
-      vrFootprint.group.visible = true;
-      vrFootprint.group.position.set(_xrHeadPos.x, 0, _xrHeadPos.z);
-      _xrForward.set(0, 0, -1).applyQuaternion(_xrHeadQuat);
-      if (Math.hypot(_xrForward.x, _xrForward.z) > 1e-4) {
-        vrFootprint.group.rotation.y = Math.atan2(-_xrForward.x, -_xrForward.z);
-      }
-
-      const doorMoved = bathroom.updateBalconyDoor(true, _xrHeadPos, dt, false);
-      const cutawayChanged = bathroom.updateCutaway('interior', _xrHeadPos, activePresetRef.current);
-      if ((cutawayChanged || doorMoved || shadowDirtyRef.current) && renderer.shadowMap.enabled) {
-        renderer.shadowMap.needsUpdate = true;
-        shadowDirtyRef.current = false;
-      }
-
-      const xrDrawStart = performance.now();
-      renderer.render(bathroom.scene, camera);
-      recordFrameFps(now, xrDrawStart);
-      if (xrStats && now - lastXrStatsMs >= 1000) {
-        lastXrStatsMs = now;
-        const { calls, triangles } = renderer.info.render;
-        console.info('[WebXR]', {
-          room: nav.getRoomNameAt(_xrHeadPos.x, _xrHeadPos.z),
-          hz: activeXrSession?.frameRate, fps: lastDisplayedFps, calls, triangles,
-          framebufferScale: xrScale, pointLights: xrPointLights, doorMoved,
-        });
-      }
-    };
-
-    const enterWebXR = async (): Promise<boolean> => {
-      try {
-        const xrNav = navigator as Navigator & {
-          xr?: {
-            requestSession: (
-              mode: string,
-              opts?: { optionalFeatures?: string[] }
-            ) => Promise<XRSession>;
-          };
-        };
-        if (!xrNav.xr) return false;
-        if (activeXrSession) return true;
-
-        let useFloorSpace = true;
-        let session: RateAwareSession;
-        try {
-          session = await xrNav.xr.requestSession('immersive-vr', {
-            optionalFeatures: ['local-floor', 'bounded-floor', 'hand-tracking'],
-          });
-        } catch {
-          useFloorSpace = false;
-          session = await xrNav.xr.requestSession('immersive-vr', {
-            optionalFeatures: ['local'],
-          });
-        }
-
-        activeXrSession = session;
-        xrPresenting = true;
-        xrHasLocalHeadPose = false;
-        xrNeedsInitialAlign = true;
-        xrTeleportValid = false;
-        xrTeleportArmed = false;
-        xrWalkVx = 0;
-        xrWalkVz = 0;
-        xrSnapReady = true;
-        xrLastRoom = '';
-        xrLastTime = performance.now();
-        gyroController.stop();
-        controls.enabled = false;
-        bathroom.wallHover.clearHover();
-
-        renderer.xr.enabled = true;
-        renderer.xr.setFramebufferScaleFactor(xrScale);
-        renderer.xr.setReferenceSpaceType(useFloorSpace ? 'local-floor' : 'local');
-
-        const safe = nav.resolveWalkCollision(panoState.x, panoState.z);
-        panoState.x = safe.x;
-        panoState.z = safe.z;
-        vrRig.position.set(safe.x, useFloorSpace ? 0 : getEyeHeight(), safe.z);
-        vrRig.rotation.set(0, panoState.yaw, 0);
-        vrRig.add(camera);
-        camera.position.set(0, 0, 0);
-        camera.rotation.set(0, 0, 0);
-        vrRig.updateMatrixWorld(true);
-        vrFootprint.group.visible = true;
-        xrHands[0].group.visible = xrCtrlHandedness[0] !== null;
-        xrHands[1].group.visible = xrCtrlHandedness[1] !== null;
-
-        session.addEventListener('end', () => {
-          xrPresenting = false;
-          resetFrameFps();
-          bathroom.setPointLightsEnabled(true);
-          activeXrSession = null;
-          xrHasLocalHeadPose = false;
-          xrNeedsInitialAlign = false;
-          xrTeleportValid = false;
-          xrTeleportArmed = false;
-          xrWalkVx = 0;
-          xrWalkVz = 0;
-          vrTeleportArc.visible = false;
-          vrTeleportMarker.visible = false;
-          vrFootprint.group.visible = false;
-          xrControllerLines[0].visible = false;
-          xrControllerLines[1].visible = false;
-          xrHands[0].group.visible = false;
-          xrHands[1].group.visible = false;
-          renderer.setAnimationLoop(null);
-          renderer.xr.enabled = false;
-
-          // Restore camera back into root scene at final VR world position
-          bathroom.scene.add(camera);
-          const finalPos = nav.resolveWalkCollision(panoState.x, panoState.z);
-          camera.position.set(finalPos.x, getEyeHeight(), finalPos.z);
-          camera.aspect =
-            (container.clientWidth || window.innerWidth) /
-            (container.clientHeight || window.innerHeight);
-          camera.fov = vrPanoModeRef.current ? 72 : Math.max(35, Math.min(65, panoState.prevOrbitFov || 48));
-          camera.updateProjectionMatrix();
-
-          onXrSessionRef.current(false);
-          if (vrPanoModeRef.current) {
-            void gyroController.start(panoState.yaw);
-          } else if (!walkModeRef.current) {
-            controls.enabled = true;
-            controls.update();
-          }
-          shadowDirtyRef.current = true;
-          requestRender();
-        });
-
-        await renderer.xr.setSession(session);
-        if (activeXrSession !== session) return false;
-        resetFrameFps();
-        bathroom.setPointLightsEnabled(xrPointLights);
-        if (session.supportedFrameRates?.includes(90) && session.updateTargetFrameRate) {
-          void session.updateTargetFrameRate(90).catch((err) => {
-            console.warn('XR refresh rate request failed:', err);
-          });
-        }
-        onXrSessionRef.current(true);
-        renderer.setAnimationLoop(xrRenderFrame);
-        return true;
-      } catch (err) {
-        console.warn('WebXR session failed to start:', err);
-        xrPresenting = false;
-        activeXrSession = null;
-        renderer.xr.enabled = false;
-        return false;
-      }
-    };
-
-    const exitWebXR = async (): Promise<void> => {
-      if (activeXrSession) {
-        await activeXrSession.end().catch(() => {});
-      }
-    };
+    const xr = createWebXR({
+      renderer, camera, controls, container, bathroom, rig: xrRig, panoState, gyroController,
+      getEyeHeight, requestRender, shadowDirtyRef, recordFrameFps, resetFrameFps,
+      getDisplayedFps: () => lastDisplayedFps,
+      getAvatarHeight: () => avatarHeightCmRef.current,
+      getPreset: () => activePresetRef.current,
+      getViewpoint: () => vrViewpointRef.current,
+      isPanorama: () => vrPanoModeRef.current,
+      isWalking: () => walkModeRef.current,
+      onRoomChange: (room) => onRoomChangeRef.current(room),
+      onSessionChange: (active) => onXrSessionRef.current(active),
+      selectViewpoint(id) {
+        vrViewpointRef.current = id;
+        onVrViewpointChangeRef.current(id);
+        placePanoAtViewpoint(id);
+      },
+    });
 
     if (vrActionsRef) {
       vrActionsRef.current = {
@@ -2625,8 +1811,8 @@ export function BathroomViewport({
         stopGyro: () => {
           gyroController.stop();
         },
-        enterWebXR,
-        exitWebXR,
+        enterWebXR: xr.enterWebXR,
+        exitWebXR: xr.exitWebXR,
         toggleFullscreen: async () => {
           try {
             if (!document.fullscreenElement) {
@@ -3149,7 +2335,7 @@ export function BathroomViewport({
     };
 
     const onTapPointerDown = (e: PointerEvent) => {
-      if (vrPanoModeRef.current || xrPresenting || objDragState.active) return;
+      if (vrPanoModeRef.current || xr.presenting || objDragState.active) return;
       if (e.pointerType === 'mouse' && e.button !== 0) return;
       if (tapState.pointerId !== null) {
         // Multi-touch (pinch-zoom) cancels tap tracking
@@ -3210,7 +2396,7 @@ export function BathroomViewport({
 
       if (
         vrPanoModeRef.current ||
-        xrPresenting ||
+        xr.presenting ||
         objDragState.active ||
         electricalDragActiveRef.current
       ) {
@@ -3409,7 +2595,7 @@ export function BathroomViewport({
     const onDoubleClick = (e: MouseEvent) => {
       if (
         vrPanoModeRef.current ||
-        xrPresenting ||
+        xr.presenting ||
         paintToolActiveRef.current ||
         measureToolActiveRef.current ||
         electricalPlaceKindRef.current ||
@@ -3716,126 +2902,19 @@ export function BathroomViewport({
       }
     };
 
-    const onPointerDown = (e: PointerEvent) => {
-      if (xrPresenting || objDragState.active) return;
-      if (e.button !== 0 && e.pointerType === 'mouse') return;
-
-      if (vrPanoModeRef.current) {
-        panoState.isDragging = true;
-        panoState.lastX = e.clientX;
-        panoState.lastY = e.clientY;
-        panoState.pointerId = e.pointerId;
-        domEl.setPointerCapture?.(e.pointerId);
-        return;
-      }
-
-      if (!walkModeRef.current) return;
-      walkState.isDragging = true;
-      walkState.dragMoved = false;
-      walkState.downX = e.clientX;
-      walkState.downY = e.clientY;
-      walkState.lastX = e.clientX;
-      walkState.lastY = e.clientY;
-      walkState.pointerId = e.pointerId;
-      domEl.setPointerCapture?.(e.pointerId);
-    };
-
-    const onPointerMove = (e: PointerEvent) => {
-      if (vrPanoModeRef.current && panoState.isDragging) {
-        if (panoState.pointerId !== null && e.pointerId !== panoState.pointerId) return;
-        const dx = e.clientX - panoState.lastX;
-        const dy = e.clientY - panoState.lastY;
-        panoState.lastX = e.clientX;
-        panoState.lastY = e.clientY;
-        const dir = e.pointerType === 'touch' ? 1 : -1;
-        gyroController.addLookDelta(dir * dx * 0.0038, dir * dy * 0.0032);
-        requestRender();
-        return;
-      }
-
-      if (!walkModeRef.current || !walkState.isDragging) return;
-      if (walkState.pointerId !== null && e.pointerId !== walkState.pointerId) return;
-
-      const dx = e.clientX - walkState.lastX;
-      const dy = e.clientY - walkState.lastY;
-      walkState.lastX = e.clientX;
-      walkState.lastY = e.clientY;
-
-      const walkDragThreshold = isVrBrowser ? 18 : 6;
-      if (
-        !walkState.dragMoved &&
-        Math.hypot(e.clientX - walkState.downX, e.clientY - walkState.downY) > walkDragThreshold
-      ) {
-        walkState.dragMoved = true;
-      }
-
-      const yawSensitivity = 0.0034;
-      const pitchSensitivity = 0.0028;
-      // Touch screens use drag-the-scene direction (+dx/+dy), while mouse uses direct look (-dx/-dy)
-      const dir = e.pointerType === 'touch' ? 1 : -1;
-      walkState.targetYaw += dir * dx * yawSensitivity;
-      walkState.targetPitch = THREE.MathUtils.clamp(
-        walkState.targetPitch + dir * dy * pitchSensitivity,
-        -1.26,
-        1.26
-      );
-      requestRender();
-    };
-
-    const finishPointer = (e: PointerEvent, allowClickWalk: boolean) => {
-      if (panoState.isDragging && (panoState.pointerId === null || e.pointerId === panoState.pointerId)) {
-        panoState.isDragging = false;
-        panoState.pointerId = null;
-        domEl.releasePointerCapture?.(e.pointerId);
-        return;
-      }
-      if (!walkState.isDragging) return;
-      if (walkState.pointerId !== null && e.pointerId !== walkState.pointerId) return;
-      walkState.isDragging = false;
-      walkState.pointerId = null;
-      domEl.releasePointerCapture?.(e.pointerId);
-
-      // Quick tap / click on empty floor -> walk smoothly to that spot
-      // Suppress when clicking/double-clicking an editable 3D object so opening the object menu never moves the camera
-      const suppressClickWalk =
-        tapState.suppressWalkEvent === e ||
-        performance.now() - tapState.lastSelectActionTime < 260;
-      if (tapState.suppressWalkEvent === e) {
-        tapState.suppressWalkEvent = null;
-      }
-      if (
-        allowClickWalk &&
-        !suppressClickWalk &&
-        walkModeRef.current &&
-        !walkState.dragMoved &&
-        !moveModeRef.current
-      ) {
-        const rect = domEl.getBoundingClientRect();
-        _ndc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-        _ndc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
-        _raycaster.setFromCamera(_ndc, camera);
-        if (_raycaster.ray.intersectPlane(_floorPlane, _floorHit)) {
-          const dist = Math.hypot(_floorHit.x - walkState.x, _floorHit.z - walkState.z);
-          if (dist > 0.2 && dist < 16 && nav.isInsideApartment(_floorHit.x, _floorHit.z)) {
-            const safe = nav.resolveWalkCollision(_floorHit.x, _floorHit.z);
-            walkState.clickTarget = { x: safe.x, z: safe.z };
-            walkState.stuckTime = 0;
-            walkMarker.position.set(safe.x, 0.012, safe.z);
-            walkMarker.visible = true;
-            requestRender();
-          }
-        }
-      }
-    };
-
-    const onPointerUp = (e: PointerEvent) => finishPointer(e, true);
-    const onPointerCancel = (e: PointerEvent) => finishPointer(e, false);
+    const navigationInput = createNavigationInput({
+      domEl, camera, nav, motion, gyroController, walkMarker, isVrBrowser, tapState, requestRender,
+      isBlocked: () => xr.presenting || objDragState.active,
+      isPanorama: () => vrPanoModeRef.current,
+      isWalking: () => walkModeRef.current,
+      isMovingObject: () => moveModeRef.current,
+    });
 
     // Capture-phase wheel rotates selected object around its own vertical center axis while in Move Mode
     let wheelRotateAccum = 0;
     const onObjectWheelRotate = (e: WheelEvent) => {
       if (!moveModeRef.current || !selectedIdRef.current) return;
-      if (vrPanoModeRef.current || xrPresenting) return;
+      if (vrPanoModeRef.current || xr.presenting) return;
       const activeObj = getActiveEditableObject(selectedIdRef.current);
       if (!activeObj) return;
 
@@ -3866,19 +2945,6 @@ export function BathroomViewport({
       }
     };
 
-    // Mouse wheel in Walk Mode gently steps forward/backward along horizontal gaze
-    const onWheel = (e: WheelEvent) => {
-      if (!walkModeRef.current) return;
-      e.preventDefault();
-      walkState.clickTarget = null;
-      walkMarker.visible = false;
-      const dir = e.deltaY < 0 ? 1 : -1;
-      const impulse = 1.95 * dir;
-      walkState.vx += -Math.sin(walkState.yaw) * impulse;
-      walkState.vz += -Math.cos(walkState.yaw) * impulse;
-      requestRender();
-    };
-
     // Real-time 3D Wall Hover Dimension Visualizer & Paint Roller Wall Hover Live Preview
     const wallHoverNdc = new THREE.Vector2();
     let lastWallHoverMs = 0;
@@ -3897,7 +2963,7 @@ export function BathroomViewport({
           requestRender();
         }
         if (
-          xrPresenting ||
+          xr.presenting ||
           vrPanoModeRef.current ||
           walkState.isDragging ||
           panoState.isDragging ||
@@ -3954,7 +3020,7 @@ export function BathroomViewport({
           requestRender();
         }
         if (
-          xrPresenting ||
+          xr.presenting ||
           vrPanoModeRef.current ||
           walkState.isDragging ||
           panoState.isDragging ||
@@ -3994,7 +3060,7 @@ export function BathroomViewport({
           requestRender();
         }
         if (
-          xrPresenting ||
+          xr.presenting ||
           vrPanoModeRef.current ||
           walkState.isDragging ||
           panoState.isDragging ||
@@ -4063,7 +3129,7 @@ export function BathroomViewport({
 
       if (
         dimensionModeRef.current === 'off' ||
-        xrPresenting ||
+        xr.presenting ||
         vrPanoModeRef.current ||
         objDragState.active ||
         moveModeRef.current ||
@@ -4127,27 +3193,13 @@ export function BathroomViewport({
       }
     };
 
-    window.addEventListener('keydown', onSelectionKeyDown, { capture: true });
-    window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('keyup', onKeyUp);
-    window.addEventListener('blur', onWindowBlur);
-    domEl.addEventListener('dblclick', onDoubleClick);
-    domEl.addEventListener('pointerdown', onObjectPointerDown, { capture: true });
-    domEl.addEventListener('pointermove', onObjectPointerMove, { capture: true });
-    domEl.addEventListener('pointerup', finishObjectDrag, { capture: true });
-    domEl.addEventListener('pointercancel', finishObjectDrag, { capture: true });
-    domEl.addEventListener('wheel', onObjectWheelRotate, { capture: true, passive: false });
-    domEl.addEventListener('pointerdown', onTapPointerDown);
-    domEl.addEventListener('pointermove', onTapPointerMove);
-    domEl.addEventListener('pointerup', onTapPointerUp);
-    domEl.addEventListener('pointercancel', onTapPointerCancel);
-    domEl.addEventListener('pointerdown', onPointerDown);
-    domEl.addEventListener('pointermove', onPointerMove);
-    domEl.addEventListener('pointerup', onPointerUp);
-    domEl.addEventListener('pointercancel', onPointerCancel);
-    domEl.addEventListener('pointermove', onWallHoverPointerMove, { passive: true });
-    domEl.addEventListener('pointerleave', onWallHoverPointerLeave);
-    domEl.addEventListener('wheel', onWheel, { passive: false });
+    const unbindEvents = bindViewportEvents(domEl, {
+      ...navigationInput,
+      onSelectionKeyDown, onKeyDown, onKeyUp, onWindowBlur, onDoubleClick,
+      onObjectPointerDown, onObjectPointerMove, finishObjectDrag, onObjectWheelRotate,
+      onTapPointerDown, onTapPointerMove, onTapPointerUp, onTapPointerCancel,
+      onWallHoverPointerMove, onWallHoverPointerLeave,
+    });
 
     // WebGL context loss safety
     const onContextLost = (e: Event) => {
@@ -4159,250 +3211,17 @@ export function BathroomViewport({
     domEl.addEventListener('webglcontextlost', onContextLost);
     domEl.addEventListener('webglcontextrestored', onContextRestored);
 
-    let frameId = 0;
-    let renderBusy = false;
-    let renderDirty = false;
-    let wasAnimating = false;
-    let disposed = false;
-    let lastTime = performance.now();
-
-    function afterDraw(cb: () => void) {
-      const gl = renderer.getContext() as WebGL2RenderingContext;
-      const sync = gl.fenceSync?.(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
-      gl.flush();
-      const poll = () => {
-        if (disposed) return;
-        const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
-        if (state === gl.UNSIGNALED) {
-          frameId = window.setTimeout(poll, 5);
-        } else {
-          if (sync) gl.deleteSync(sync);
-          frameId = window.setTimeout(cb, 80);
-        }
-      };
-      frameId = window.setTimeout(poll, 5);
-    }
-
-    function requestRender() {
-      if (disposed || xrPresenting) return;
-      if (renderBusy) {
-        renderDirty = true;
-        return;
-      }
-      renderBusy = true;
-      frameId = requestAnimationFrame((now) => {
-        if (disposed || xrPresenting) {
-          renderBusy = false;
-          return;
-        }
-        renderDirty = false;
-        // Avoid large idle-wake dt jump on the first frame after rest
-        const dt = wasAnimating
-          ? Math.min((now - lastTime) / 1000, 0.05)
-          : 1 / 60;
-        lastTime = now;
-
-        let needsMoreFrames = false;
-
-        if (vrPanoModeRef.current) {
-          camera.position.set(panoState.x, getEyeHeight(), panoState.z);
-          const gyroSettling = gyroController.updateCamera(camera, dt, isSoftwareGl);
-          if (gyroSettling) {
-            needsMoreFrames = true;
-          }
-        } else if (walkModeRef.current) {
-          const keys = walkState.keys;
-          const fwd =
-            (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0) -
-            (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0);
-          const str =
-            (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0) -
-            (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0);
-          const turn = (keys.has('KeyQ') ? 1 : 0) - (keys.has('KeyE') ? 1 : 0);
-
-          if (turn !== 0) {
-            walkState.targetYaw += turn * 1.65 * dt;
-            needsMoreFrames = true;
-          }
-
-          // Smooth look damping
-          if (isSoftwareGl) {
-            walkState.yaw = walkState.targetYaw;
-            walkState.pitch = walkState.targetPitch;
-          } else {
-            const lookLambda = 18;
-            walkState.yaw = THREE.MathUtils.damp(
-              walkState.yaw,
-              walkState.targetYaw,
-              lookLambda,
-              dt
-            );
-            walkState.pitch = THREE.MathUtils.damp(
-              walkState.pitch,
-              walkState.targetPitch,
-              lookLambda,
-              dt
-            );
-            if (
-              Math.abs(walkState.targetYaw - walkState.yaw) > 0.0006 ||
-              Math.abs(walkState.targetPitch - walkState.pitch) > 0.0006
-            ) {
-              needsMoreFrames = true;
-            }
-          }
-
-          // Compute desired walk velocity
-          let desVx = 0;
-          let desVz = 0;
-          const moveSpeed =
-            keys.has('ShiftLeft') || keys.has('ShiftRight') ? 2.65 : 1.65;
-
-          if (fwd !== 0 || str !== 0) {
-            // Manual keyboard movement cancels floor click-to-walk target
-            if (walkState.clickTarget) {
-              walkState.clickTarget = null;
-              walkMarker.visible = false;
-            }
-            _walkForward.set(-Math.sin(walkState.yaw), 0, -Math.cos(walkState.yaw));
-            _walkRight.set(Math.cos(walkState.yaw), 0, -Math.sin(walkState.yaw));
-            desVx = _walkForward.x * fwd + _walkRight.x * str;
-            desVz = _walkForward.z * fwd + _walkRight.z * str;
-            const len = Math.hypot(desVx, desVz) || 1;
-            desVx = (desVx / len) * moveSpeed;
-            desVz = (desVz / len) * moveSpeed;
-            needsMoreFrames = true;
-          } else if (walkState.clickTarget) {
-            const tx = walkState.clickTarget.x - walkState.x;
-            const tz = walkState.clickTarget.z - walkState.z;
-            const dist = Math.hypot(tx, tz);
-            if (dist < 0.14) {
-              walkState.clickTarget = null;
-              walkMarker.visible = false;
-            } else {
-              const approachSpeed = Math.min(1.9, Math.max(0.55, dist * 2.4));
-              desVx = (tx / dist) * approachSpeed;
-              desVz = (tz / dist) * approachSpeed;
-              needsMoreFrames = true;
-            }
-          }
-
-          // Smooth velocity damping
-          if (isSoftwareGl) {
-            walkState.vx = desVx;
-            walkState.vz = desVz;
-          } else {
-            const velLambda = fwd !== 0 || str !== 0 || walkState.clickTarget ? 11 : 10;
-            walkState.vx = THREE.MathUtils.damp(walkState.vx, desVx, velLambda, dt);
-            walkState.vz = THREE.MathUtils.damp(walkState.vz, desVz, velLambda, dt);
-          }
-
-          const prevX = walkState.x;
-          const prevZ = walkState.z;
-          const stepX = walkState.x + walkState.vx * dt;
-          const stepZ = walkState.z + walkState.vz * dt;
-          const resolved = nav.resolveWalkCollision(stepX, stepZ);
-          walkState.x = resolved.x;
-          walkState.z = resolved.z;
-
-          const movedDist = Math.hypot(walkState.x - prevX, walkState.z - prevZ);
-          const actualSpeed = dt > 1e-4 ? movedDist / dt : 0;
-
-          // Cancel click-to-walk if blocked by a wall
-          if (walkState.clickTarget) {
-            if (actualSpeed < 0.12) {
-              walkState.stuckTime += dt;
-              if (walkState.stuckTime > 0.3) {
-                walkState.clickTarget = null;
-                walkMarker.visible = false;
-              }
-            } else {
-              walkState.stuckTime = 0;
-            }
-          }
-
-          // Subtle natural eye-level walking cadence (only when moving on real GPU)
-          const walkBaseEyeY = getEyeHeight();
-          if (!isSoftwareGl && actualSpeed > 0.18) {
-            walkState.bobPhase += dt * Math.min(actualSpeed * 4.5, 11);
-            const targetEyeY = walkBaseEyeY + Math.sin(walkState.bobPhase) * 0.015;
-            walkState.eyeY = THREE.MathUtils.damp(walkState.eyeY, targetEyeY, 12, dt);
-          } else {
-            walkState.eyeY = THREE.MathUtils.damp(
-              walkState.eyeY,
-              walkBaseEyeY,
-              10,
-              dt
-            );
-          }
-
-          const velMag = Math.hypot(walkState.vx, walkState.vz);
-          if (
-            velMag > 0.015 ||
-            Math.abs(walkState.eyeY - walkBaseEyeY) > 0.001
-          ) {
-            needsMoreFrames = true;
-          }
-
-          camera.position.set(walkState.x, walkState.eyeY, walkState.z);
-          camera.rotation.set(walkState.pitch, walkState.yaw, 0, 'YXZ');
-
-          const room = nav.getRoomNameAt(walkState.x, walkState.z);
-          if (room !== walkState.lastRoom) {
-            walkState.lastRoom = room;
-            onRoomChangeRef.current(room);
-          }
-        } else {
-          // Orbit Mode: smooth camera preset damping
-          const tr = transitionRef.current;
-          if (tr.active) {
-            _goalPos.set(tr.pos[0], tr.pos[1], tr.pos[2]);
-            _goalTarget.set(tr.target[0], tr.target[1], tr.target[2]);
-
-            if (isSoftwareGl) {
-              camera.position.copy(_goalPos);
-              controls.target.copy(_goalTarget);
-              camera.fov = tr.fov;
-              camera.updateProjectionMatrix();
-              tr.active = false;
-            } else {
-              const lambda = 7.5;
-              camera.position.x = THREE.MathUtils.damp(camera.position.x, _goalPos.x, lambda, dt);
-              camera.position.y = THREE.MathUtils.damp(camera.position.y, _goalPos.y, lambda, dt);
-              camera.position.z = THREE.MathUtils.damp(camera.position.z, _goalPos.z, lambda, dt);
-
-              controls.target.x = THREE.MathUtils.damp(controls.target.x, _goalTarget.x, lambda, dt);
-              controls.target.y = THREE.MathUtils.damp(controls.target.y, _goalTarget.y, lambda, dt);
-              controls.target.z = THREE.MathUtils.damp(controls.target.z, _goalTarget.z, lambda, dt);
-
-              const nextFov = THREE.MathUtils.damp(camera.fov, tr.fov, lambda, dt);
-              if (Math.abs(nextFov - camera.fov) > 0.01) {
-                camera.fov = nextFov;
-                camera.updateProjectionMatrix();
-              }
-
-              const posDist = camera.position.distanceTo(_goalPos);
-              const tgtDist = controls.target.distanceTo(_goalTarget);
-              if (
-                posDist < 0.008 &&
-                tgtDist < 0.008 &&
-                Math.abs(camera.fov - tr.fov) < 0.08
-              ) {
-                camera.position.copy(_goalPos);
-                controls.target.copy(_goalTarget);
-                camera.fov = tr.fov;
-                camera.updateProjectionMatrix();
-                tr.active = false;
-              } else {
-                needsMoreFrames = true;
-              }
-            }
-          }
-
-          const didControlMove = controls.update();
-          if (didControlMove && !isSoftwareGl) {
-            needsMoreFrames = true;
-          }
-        }
+    const renderLoop = createRenderLoop({
+      renderer,
+      isSoftwareGl,
+      isSuspended: () => xr.presenting,
+      onIdle: () => persistCurrentCamera(false),
+      draw(now, dt) {
+        let needsMoreFrames = vrPanoModeRef.current
+          ? motion.updatePanorama(dt, gyroController)
+          : walkModeRef.current
+            ? motion.updateWalk(dt)
+            : motion.updateOrbit(dt, transitionRef.current);
 
         // Auto-open hinged balcony door leaf when approaching from either side in Walk or VR mode
         const doorMoved = bathroom.updateBalconyDoor(
@@ -4438,37 +3257,24 @@ export function BathroomViewport({
         renderer.render(bathroom.scene, camera);
         recordFrameFps(now, drawStart);
         updateOverlayPosition();
-
-        const done = () => {
-          renderBusy = false;
-          if (renderDirty || needsMoreFrames) {
-            wasAnimating = true;
-            requestRender();
-          } else {
-            wasAnimating = false;
-            persistCurrentCamera(false);
-          }
-        };
-
-        if (isSoftwareGl) {
-          afterDraw(done);
-        } else {
-          done();
-        }
-      });
+        return needsMoreFrames;
+      },
+    });
+    function requestRender() {
+      renderLoop.requestRender();
     }
 
     requestRenderRef.current = requestRender;
 
     const onControlChange = () => {
-      if (!walkModeRef.current && !vrPanoModeRef.current && !xrPresenting) {
+      if (!walkModeRef.current && !vrPanoModeRef.current && !xr.presenting) {
         requestRender();
       }
     };
     controls.addEventListener('change', onControlChange);
 
     const onResize = () => {
-      if (!container || xrPresenting) return;
+      if (!container || xr.presenting) return;
       const w = container.clientWidth || window.innerWidth;
       const h = container.clientHeight || window.innerHeight;
       camera.aspect = w / h;
@@ -4525,57 +3331,17 @@ export function BathroomViewport({
     return () => {
       persistCurrentCamera(true);
       disposed = true;
-      cancelAnimationFrame(frameId);
-      window.clearTimeout(frameId);
+      renderLoop.dispose();
       window.removeEventListener('beforeunload', onBeforeUnload);
       window.removeEventListener('resize', onResize);
-      window.removeEventListener('keydown', onSelectionKeyDown, { capture: true });
-      window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('keyup', onKeyUp);
-      window.removeEventListener('blur', onWindowBlur);
-      domEl.removeEventListener('dblclick', onDoubleClick);
-      domEl.removeEventListener('pointerdown', onObjectPointerDown, { capture: true });
-      domEl.removeEventListener('pointermove', onObjectPointerMove, { capture: true });
-      domEl.removeEventListener('pointerup', finishObjectDrag, { capture: true });
-      domEl.removeEventListener('pointercancel', finishObjectDrag, { capture: true });
-      domEl.removeEventListener('wheel', onObjectWheelRotate, { capture: true });
-      domEl.removeEventListener('pointerdown', onTapPointerDown);
-      domEl.removeEventListener('pointermove', onTapPointerMove);
-      domEl.removeEventListener('pointerup', onTapPointerUp);
-      domEl.removeEventListener('pointercancel', onTapPointerCancel);
-      domEl.removeEventListener('pointerdown', onPointerDown);
-      domEl.removeEventListener('pointermove', onPointerMove);
-      domEl.removeEventListener('pointerup', onPointerUp);
-      domEl.removeEventListener('pointercancel', onPointerCancel);
-      domEl.removeEventListener('pointermove', onWallHoverPointerMove);
-      domEl.removeEventListener('pointerleave', onWallHoverPointerLeave);
-      domEl.removeEventListener('wheel', onWheel);
+      unbindEvents();
       controls.removeEventListener('start', onControlStart);
       controls.removeEventListener('change', onControlChange);
       domEl.removeEventListener('webglcontextlost', onContextLost);
       domEl.removeEventListener('webglcontextrestored', onContextRestored);
       gyroController.stop();
-      if (activeXrSession) {
-        void activeXrSession.end().catch(() => {});
-      }
-      renderer.setAnimationLoop(null);
-      xrControllers[0].removeEventListener('connected', xrConnectedHandlers[0]);
-      xrControllers[1].removeEventListener('connected', xrConnectedHandlers[1]);
-      xrControllers[0].removeEventListener('disconnected', xrDisconnectedHandlers[0]);
-      xrControllers[1].removeEventListener('disconnected', xrDisconnectedHandlers[1]);
-      xrControllers[0].removeEventListener('selectstart', xrSelectHandlers[0]);
-      xrControllers[1].removeEventListener('selectstart', xrSelectHandlers[1]);
-      vrTeleportGeo.dispose();
-      vrTeleportMat.dispose();
-      vrTeleportDotGeo.dispose();
-      vrTeleportDotMat.dispose();
-      vrTeleportArcGeo.dispose();
-      vrTeleportArcMat.dispose();
-      vrRayGeo.dispose();
-      vrRayMat.dispose();
-      xrHands[0].dispose();
-      xrHands[1].dispose();
-      vrFootprint.dispose();
+      xr.dispose();
+      bathroom.scene.remove(scaleAvatar.group, selectionHelper, walkMarker);
       scaleAvatar.dispose();
       selectionHelper.dispose();
       measureRuler.dispose();

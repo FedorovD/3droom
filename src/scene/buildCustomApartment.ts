@@ -15,6 +15,7 @@ import { DesignConfig, WALL_FINISHES, WallFinishId, WallFinishOption } from './d
 import { DimensionMode, FLOOR_FINISHES, FloorFinishId, LightingMode, ViewMode } from './dimensions';
 import {
   applyObjectEdits,
+  disposeEditableModels,
   indexEditableObjects,
   ObjectEditsCallbacks,
   ObjectEditsMap,
@@ -23,7 +24,7 @@ import { applyWorldBoxUVs } from './fixtures';
 import { buildLaminateTextures } from './laminateTexture';
 import { createObjectVariantMaterialCache } from './objectCatalog';
 import { createMaterialLibrary, MaterialLibrary } from './textures';
-import { disposeVariantModelGroup } from './variantModels';
+import { disposeSceneGeometry } from './disposeSceneGeometry';
 import { ColliderBox } from './walkCollision';
 import {
   createWallHoverVisualizer,
@@ -1180,7 +1181,6 @@ export function buildCustomApartmentScene(
   placedItemsGroup.name = 'PlacedCustomItems';
   scene.add(placedItemsGroup);
 
-  scene.updateMatrixWorld(true);
   const editableIndex = indexEditableObjects(scene);
   const variantMatCache = createObjectVariantMaterialCache(anisotropy);
   const navigation = createCustomNavigationAdapter(rooms, H, colliders);
@@ -1224,16 +1224,7 @@ export function buildCustomApartmentScene(
     wallHover.dispose();
     wallPaint.dispose();
     electrical.dispose();
-    editableIndex.forEach((objs) => {
-      for (const obj of objs) {
-        const prevModel = obj.userData.variantModelGroup as THREE.Group | undefined;
-        if (prevModel) {
-          obj.remove(prevModel);
-          disposeVariantModelGroup(prevModel);
-          delete obj.userData.variantModelGroup;
-        }
-      }
-    });
+    disposeEditableModels(editableIndex);
     variantMatCache.dispose();
     laminateMatCache.forEach((m) => {
       m.map?.dispose();
@@ -1243,21 +1234,8 @@ export function buildCustomApartmentScene(
     });
     wallTexCache.forEach((t) => t.dispose());
     mats.dispose();
-    scene.traverse((obj) => {
-      if ((obj as THREE.Mesh).isMesh) {
-        (obj as THREE.Mesh).geometry.dispose();
-      }
-      if ((obj as THREE.Sprite).isSprite) {
-        const sp = obj as THREE.Sprite;
-        sp.material.map?.dispose();
-        sp.material.dispose();
-      }
-      if ((obj as THREE.LineSegments).isLineSegments) {
-        const ls = obj as THREE.LineSegments;
-        ls.geometry.dispose();
-        (ls.material as THREE.Material).dispose();
-      }
-    });
+    sunLight.dispose();
+    disposeSceneGeometry(scene);
   };
 
   return {

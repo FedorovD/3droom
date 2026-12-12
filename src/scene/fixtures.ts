@@ -1736,7 +1736,6 @@ class RoundedLPathCurve extends THREE.Curve<THREE.Vector3> {
   private readonly x0: number;
   private readonly z0: number;
   private readonly cornerX: number;
-  private readonly z1: number;
   private readonly y: number;
   private readonly bendR: number;
   private readonly len1: number;
@@ -1756,7 +1755,6 @@ class RoundedLPathCurve extends THREE.Curve<THREE.Vector3> {
     this.x0 = x0;
     this.z0 = z0;
     this.cornerX = cornerX;
-    this.z1 = z1;
     this.y = y;
     this.bendR = bendR;
     this.len1 = Math.max(0.01, cornerX - bendR - x0);
@@ -1796,7 +1794,6 @@ class RoundedUPathCurve extends THREE.Curve<THREE.Vector3> {
   private readonly zBackLeft: number;
   private readonly frontZ: number;
   private readonly rightX: number;
-  private readonly zBackRight: number;
   private readonly y: number;
   private readonly bendR: number;
   private readonly len1: number;
@@ -1819,7 +1816,6 @@ class RoundedUPathCurve extends THREE.Curve<THREE.Vector3> {
     this.zBackLeft = zBackLeft;
     this.frontZ = frontZ;
     this.rightX = rightX;
-    this.zBackRight = zBackRight;
     this.y = y;
     this.bendR = bendR;
     this.len1 = Math.max(0.01, frontZ - bendR - zBackLeft);
