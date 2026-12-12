@@ -2472,9 +2472,6 @@ export function ControlDock({
                         <div className="divide-y divide-white/8 border-t border-white/10 bg-[#141715]">
                           {groupedAllEditable.map((grp) => {
                             const isOpen = openTypeGroup === grp.type;
-                            const variants = getVariantsForType(grp.type, {
-                              preferCustomOnly: true,
-                            });
                             const replacedInGroup = grp.ids.filter((id) =>
                               Boolean(objectEdits[id]?.variant)
                             ).length;
@@ -2517,75 +2514,81 @@ export function ControlDock({
                                         id,
                                         designConfig
                                       );
-                                      const isItemExpanded = activeCatalogItemId === id;
-                                      const activeThumb = activeVar
-                                        ? getVariantThumbnail(activeVar, id)
-                                        : '';
+                                        const isItemExpanded = activeCatalogItemId === id;
+                                        const itemVariants = isItemExpanded
+                                          ? getVariantsForType(grp.type, {
+                                              preferCustomOnly: true,
+                                              objectId: id,
+                                            })
+                                          : [];
+                                        const activeThumb = activeVar
+                                          ? getVariantThumbnail(activeVar, id)
+                                          : '';
 
-                                      return (
-                                        <div
-                                          key={id}
-                                          className="border border-white/8 bg-[#191d1b]"
-                                        >
-                                          <button
-                                            type="button"
-                                            onClick={() =>
-                                              setActiveCatalogItemId((cur) =>
-                                                cur === id ? null : id
-                                              )
-                                            }
-                                            className="flex w-full items-center justify-between gap-2 px-2 py-1.5 text-left transition-colors hover:bg-[#212724]"
+                                        return (
+                                          <div
+                                            key={id}
+                                            className="border border-white/8 bg-[#191d1b]"
                                           >
-                                            <div className="flex min-w-0 items-center gap-2">
-                                              {activeThumb ? (
-                                                <img
-                                                  src={activeThumb}
-                                                  alt={activeVar?.label ?? ''}
-                                                  className="h-6 w-8 shrink-0 border border-white/15 object-cover"
-                                                />
-                                              ) : (
-                                                <span className="flex h-6 w-8 shrink-0 items-center justify-center border border-white/10 bg-[#202422] text-[8.5px] text-[#838a85]">
-                                                  База
-                                                </span>
-                                              )}
-                                              <div className="min-w-0">
-                                                <div className="truncate text-[10.5px] leading-tight font-medium text-[#e9e7e0]">
-                                                  {getEditableLabel(id)}
-                                                </div>
-                                                <div className="truncate text-[9px] leading-tight text-[#8f9d93]">
-                                                  {edit?.deleted
-                                                    ? 'Удалён (нажмите вариант, чтобы вернуть)'
-                                                    : !isInScene
-                                                      ? 'Скрыт (включится при замене)'
-                                                      : activeVar
-                                                        ? activeVar.label
-                                                        : 'Оригинал'}
-                                                </div>
-                                              </div>
-                                            </div>
-                                            <span className="shrink-0 text-[9.5px] font-medium text-[#9cb8a4]">
-                                              {isItemExpanded ? 'Скрыть' : 'Заменить'}
-                                            </span>
-                                          </button>
-
-                                          {isItemExpanded && variants.length > 0 && (
-                                            <div className="border-t border-white/8 bg-[#141715] p-1.5">
-                                              <div className="mb-1 flex items-center justify-between">
-                                                <span className="text-[9px] text-[#8b938d]">
-                                                  Выберите замену ({grp.info.shortLabel})
-                                                </span>
-                                                {activeVar && (
-                                                  <button
-                                                    type="button"
-                                                    onClick={() => onReplaceObject(id, null)}
-                                                    className="text-[9px] font-medium text-[#9cb8a4] hover:text-white"
-                                                  >
-                                                    Оригинал
-                                                  </button>
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                setActiveCatalogItemId((cur) =>
+                                                  cur === id ? null : id
+                                                )
+                                              }
+                                              className="flex w-full items-center justify-between gap-2 px-2 py-1.5 text-left transition-colors hover:bg-[#212724]"
+                                            >
+                                              <div className="flex min-w-0 items-center gap-2">
+                                                {activeThumb ? (
+                                                  <img
+                                                    src={activeThumb}
+                                                    alt={activeVar?.label ?? ''}
+                                                    className="h-6 w-8 shrink-0 border border-white/15 object-cover"
+                                                  />
+                                                ) : (
+                                                  <span className="flex h-6 w-8 shrink-0 items-center justify-center border border-white/10 bg-[#202422] text-[8.5px] text-[#838a85]">
+                                                    База
+                                                  </span>
                                                 )}
+                                                <div className="min-w-0">
+                                                  <div className="truncate text-[10.5px] leading-tight font-medium text-[#e9e7e0]">
+                                                    {getEditableLabel(id)}
+                                                  </div>
+                                                  <div className="truncate text-[9px] leading-tight text-[#8f9d93]">
+                                                    {edit?.deleted
+                                                      ? 'Удалён (нажмите вариант, чтобы вернуть)'
+                                                      : !isInScene
+                                                        ? 'Скрыт (включится при замене)'
+                                                        : activeVar
+                                                          ? activeVar.label
+                                                          : 'Оригинал'}
+                                                  </div>
+                                                </div>
                                               </div>
-                                              <div className="grid grid-cols-2 gap-1">
-                                                {variants.map((opt) => {
+                                              <span className="shrink-0 text-[9.5px] font-medium text-[#9cb8a4]">
+                                                {isItemExpanded ? 'Скрыть' : 'Заменить'}
+                                              </span>
+                                            </button>
+
+                                            {isItemExpanded && itemVariants.length > 0 && (
+                                              <div className="border-t border-white/8 bg-[#141715] p-1.5">
+                                                <div className="mb-1 flex items-center justify-between">
+                                                  <span className="text-[9px] text-[#8b938d]">
+                                                    Выберите замену ({grp.info.shortLabel})
+                                                  </span>
+                                                  {activeVar && (
+                                                    <button
+                                                      type="button"
+                                                      onClick={() => onReplaceObject(id, null)}
+                                                      className="text-[9px] font-medium text-[#9cb8a4] hover:text-white"
+                                                    >
+                                                      Оригинал
+                                                    </button>
+                                                  )}
+                                                </div>
+                                                <div className="grid grid-cols-2 gap-1">
+                                                  {itemVariants.map((opt) => {
                                                   const isCur = edit?.variant === opt.id;
                                                   const thumb = getVariantThumbnail(opt, id);
                                                   return (

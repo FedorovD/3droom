@@ -55,6 +55,7 @@ const DEFAULT_EDITABLE_LABELS: Record<string, string> = {
   bath_tub: 'Ванна',
   bath_vanity: 'Тумба Lauter Lea 80',
   bath_shower_screen: 'Душевая стенка MaybahGlass 48×190',
+  bath_shower_rod: 'Карниз со шторкой (душ)',
   bath_cabinet: 'Шкафчик над инсталляцией',
   bath_flush_plate: 'Кнопка смыва',
   bath_towel_warmer: 'Полотенцесушитель',
@@ -251,6 +252,12 @@ function classifyMeshRole(
   // Heated towel rail takes the fixture's metallic/lacquer finish (chrome / black / brass / satin)
   if (objectId === 'bath_towel_warmer') {
     return 'metal';
+  }
+
+  // Corner shower curtain rod: tube, wall flanges & rings take the selected finish (white / black / chrome),
+  // while the pleated waterproof shower curtains remain crisp warm-white fabric
+  if (objectId === 'bath_shower_rod') {
+    return mesh.userData.showerRodPart === 'curtain' ? 'preserve' : 'metal';
   }
 
   // Bathroom ceramic white porcelain (basin / tub) stays clean ceramic secondary
@@ -837,6 +844,20 @@ export function applyObjectEdits(
           if (!attachedProcedural) {
             for (const ch of origChildren) {
               ch.visible = true;
+            }
+            if (id === 'bath_shower_rod') {
+              const showLShape = Boolean(validVariant?.id.startsWith('bath_rod_l_'));
+              let activeSub: THREE.Object3D | undefined;
+              for (const ch of origChildren) {
+                if (ch.name === 'ShowerRodLShape') {
+                  ch.visible = showLShape;
+                  if (showLShape) activeSub = ch;
+                } else if (ch.name === 'ShowerRodUShape') {
+                  ch.visible = !showLShape;
+                  if (!showLShape) activeSub = ch;
+                }
+              }
+              obj.userData.activeSubgroup = activeSub;
             }
             obj.traverse((child) => {
               if (child.userData?.isVariantModel) return;

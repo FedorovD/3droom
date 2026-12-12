@@ -23,6 +23,7 @@ import { disposeVariantModelGroup } from './variantModels';
 import { createObjectVariantMaterialCache } from './objectCatalog';
 import {
   applyWorldBoxUVs,
+  createBathShowerRod,
   createBathWaterOutlets,
   createBathtubAssembly,
   createCeilingDownlights,
@@ -371,6 +372,15 @@ export function buildBathroomScene(
     'xyz'
   );
   backWallGroup.add(showerScreen);
+
+  // Switchable shower curtain rod (П-образный 90×70 over drain by default, switchable to Г-образный) + swept-aside curtain
+  const showerRod = markEditable(
+    createBathShowerRod(mats),
+    'bath_shower_rod',
+    'Карниз со шторкой (душ)',
+    'xyz'
+  );
+  backWallGroup.add(showerRod);
 
   // =========================================================================
   // BATHROOM WALL 2: LEFT WALL (local X = 0 -> World North exterior wall, Green Subway Tiles!)

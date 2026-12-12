@@ -41,6 +41,7 @@ export interface MaterialLibrary {
   copperMetalDark: THREE.MeshStandardMaterial;
   archPartitionGlass: THREE.MeshPhysicalMaterial;
   showerProfileBronze: THREE.MeshStandardMaterial;
+  showerCurtainFabric: THREE.MeshStandardMaterial;
   dispose: () => void;
 }
 
@@ -1024,6 +1025,53 @@ function buildOakSillTextures(anisotropy: number) {
   };
 }
 
+/** Tactile matte waffle-linen waterproof shower curtain textile (warm architectural off-white) */
+function buildShowerCurtainTextures(anisotropy: number) {
+  const size = 256;
+  const albedo = makeCanvas(size, size);
+  const bump = makeCanvas(size, size);
+  const ctx = albedo.ctx;
+  const bctx = bump.ctx;
+  const rand = mulberry32(84219);
+
+  // Soft warm architectural ivory base
+  ctx.fillStyle = '#f2efe9';
+  ctx.fillRect(0, 0, size, size);
+  bctx.fillStyle = '#808080';
+  bctx.fillRect(0, 0, size, size);
+
+  // Fine waffle-weave micro-grid (8 px cells)
+  const cell = 8;
+  for (let y = 0; y < size; y += cell) {
+    for (let x = 0; x < size; x += cell) {
+      const jitter = (rand() - 0.5) * 6;
+      const shade = Math.round(237 + jitter);
+      ctx.fillStyle = `rgb(${shade + 2}, ${shade}, ${shade - 5})`;
+      ctx.fillRect(x + 1, y + 1, cell - 2, cell - 2);
+
+      // Subtle recessed waffle pocket in bump map
+      bctx.fillStyle = '#626262';
+      bctx.fillRect(x + 2, y + 2, cell - 4, cell - 4);
+      bctx.fillStyle = '#a4a4a4';
+      bctx.fillRect(x, y, cell, 1);
+      bctx.fillRect(x, y, 1, cell);
+    }
+  }
+
+  // Delicate vertical linen warp threads
+  for (let i = 0; i < 160; i++) {
+    const x = Math.floor(rand() * size);
+    const alpha = 0.03 + rand() * 0.04;
+    ctx.fillStyle = rand() > 0.5 ? `rgba(255,255,255,${alpha})` : `rgba(175,168,156,${alpha})`;
+    ctx.fillRect(x, 0, 1, size);
+  }
+
+  return {
+    map: configureTexture(albedo.canvas, true, anisotropy),
+    bumpMap: configureTexture(bump.canvas, false, anisotropy),
+  };
+}
+
 export function createMaterialLibrary(
   anisotropy: number,
   isSoftwareGl: boolean
@@ -1041,6 +1089,7 @@ export function createMaterialLibrary(
   const plasterWallMap = buildPlasterWallTexture(anisotropy);
   const walnut = buildWalnutWoodTextures(anisotropy);
   const oak = buildOakSillTextures(anisotropy);
+  const showerCurtain = buildShowerCurtainTextures(anisotropy);
 
   const texturesToDispose: THREE.Texture[] = [
     concrete.map,
@@ -1075,6 +1124,8 @@ export function createMaterialLibrary(
     oak.map,
     oak.bumpMap,
     oak.roughnessMap,
+    showerCurtain.map,
+    showerCurtain.bumpMap,
   ];
 
   const concreteWall = new THREE.MeshStandardMaterial({
@@ -1416,6 +1467,18 @@ export function createMaterialLibrary(
     envMapIntensity: 1.05,
   });
 
+  // Soft matte waterproof waffle-linen shower curtain textile (double-sided for natural light wrap)
+  const showerCurtainFabric = new THREE.MeshStandardMaterial({
+    map: showerCurtain.map,
+    bumpMap: showerCurtain.bumpMap,
+    bumpScale: 0.0022,
+    color: 0xf7f5f0,
+    roughness: 0.88,
+    metalness: 0.0,
+    envMapIntensity: 0.32,
+    side: THREE.DoubleSide,
+  });
+
   const allMaterials = [
     concreteWall,
     concreteUnseamed,
@@ -1457,6 +1520,7 @@ export function createMaterialLibrary(
     copperMetalDark,
     archPartitionGlass,
     showerProfileBronze,
+    showerCurtainFabric,
   ];
 
   return {
@@ -1500,6 +1564,7 @@ export function createMaterialLibrary(
     copperMetalDark,
     archPartitionGlass,
     showerProfileBronze,
+    showerCurtainFabric,
     dispose: () => {
       texturesToDispose.forEach((t) => t.dispose());
       allMaterials.forEach((m) => m.dispose());

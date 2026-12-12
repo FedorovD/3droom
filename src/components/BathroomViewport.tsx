@@ -2806,7 +2806,9 @@ export function BathroomViewport({
     };
 
     const getSelectionBoundsTarget = (obj: THREE.Object3D): THREE.Object3D =>
-      (obj.userData?.variantModelGroup as THREE.Object3D | undefined) ?? obj;
+      (obj.userData?.variantModelGroup as THREE.Object3D | undefined) ??
+      (obj.userData?.activeSubgroup as THREE.Object3D | undefined) ??
+      obj;
 
     const syncSelectionHighlight = () => {
       const activeObj = getActiveEditableObject(selectedIdRef.current);
@@ -4752,6 +4754,7 @@ export function BathroomViewport({
       ? getVariantsForType(selectedObj.type, {
           standaloneOnly: isSelectedPlaced,
           preferCustomOnly: true,
+          objectId: selectedObj.id,
         })
       : [];
 

@@ -1728,5 +1728,431 @@ export function createMaybahShowerScreen(mats: MaterialLibrary): THREE.Group {
   return g;
 }
 
+/**
+ * Exact arc-length parameterized L-shaped path with a true circular 90° corner bend
+ * in the horizontal XZ plane at height Y (zero CatmullRom overshoot or pinch).
+ */
+class RoundedLPathCurve extends THREE.Curve<THREE.Vector3> {
+  private readonly x0: number;
+  private readonly z0: number;
+  private readonly cornerX: number;
+  private readonly z1: number;
+  private readonly y: number;
+  private readonly bendR: number;
+  private readonly len1: number;
+  private readonly lenArc: number;
+  private readonly len2: number;
+  private readonly totalLen: number;
+
+  constructor(
+    x0: number,
+    z0: number,
+    cornerX: number,
+    z1: number,
+    y: number,
+    bendR: number
+  ) {
+    super();
+    this.x0 = x0;
+    this.z0 = z0;
+    this.cornerX = cornerX;
+    this.z1 = z1;
+    this.y = y;
+    this.bendR = bendR;
+    this.len1 = Math.max(0.01, cornerX - bendR - x0);
+    this.lenArc = (Math.PI * 0.5) * bendR;
+    this.len2 = Math.max(0.01, z0 - bendR - z1);
+    this.totalLen = this.len1 + this.lenArc + this.len2;
+  }
+
+  getPoint(t: number, optionalTarget = new THREE.Vector3()): THREE.Vector3 {
+    const s = THREE.MathUtils.clamp(t, 0, 1) * this.totalLen;
+    if (s <= this.len1) {
+      return optionalTarget.set(this.x0 + s, this.y, this.z0);
+    }
+    if (s <= this.len1 + this.lenArc) {
+      const u = (s - this.len1) / this.lenArc;
+      const angle = Math.PI * 0.5 * (1 - u); // PI/2 -> 0
+      const cx = this.cornerX - this.bendR;
+      const cz = this.z0 - this.bendR;
+      return optionalTarget.set(
+        cx + Math.cos(angle) * this.bendR,
+        this.y,
+        cz + Math.sin(angle) * this.bendR
+      );
+    }
+    const rem = s - this.len1 - this.lenArc;
+    return optionalTarget.set(this.cornerX, this.y, this.z0 - this.bendR - rem);
+  }
+}
+
+/**
+ * Exact arc-length parameterized U-shaped (П-образный) path with two true circular 90° bends
+ * in the horizontal XZ plane at height Y:
+ *   Back wall (leftX, zBackLeft) -> front-left corner -> front span (frontZ) -> front-right corner -> Terrazzo wall (rightX, zBackRight).
+ */
+class RoundedUPathCurve extends THREE.Curve<THREE.Vector3> {
+  private readonly leftX: number;
+  private readonly zBackLeft: number;
+  private readonly frontZ: number;
+  private readonly rightX: number;
+  private readonly zBackRight: number;
+  private readonly y: number;
+  private readonly bendR: number;
+  private readonly len1: number;
+  private readonly lenArc: number;
+  private readonly len2: number;
+  private readonly len3: number;
+  private readonly totalLen: number;
+
+  constructor(
+    leftX: number,
+    zBackLeft: number,
+    frontZ: number,
+    rightX: number,
+    zBackRight: number,
+    y: number,
+    bendR: number
+  ) {
+    super();
+    this.leftX = leftX;
+    this.zBackLeft = zBackLeft;
+    this.frontZ = frontZ;
+    this.rightX = rightX;
+    this.zBackRight = zBackRight;
+    this.y = y;
+    this.bendR = bendR;
+    this.len1 = Math.max(0.01, frontZ - bendR - zBackLeft);
+    this.lenArc = Math.PI * 0.5 * bendR;
+    this.len2 = Math.max(0.01, rightX - leftX - bendR * 2);
+    this.len3 = Math.max(0.01, frontZ - bendR - zBackRight);
+    this.totalLen = this.len1 + this.lenArc + this.len2 + this.lenArc + this.len3;
+  }
+
+  getPoint(t: number, optionalTarget = new THREE.Vector3()): THREE.Vector3 {
+    const s = THREE.MathUtils.clamp(t, 0, 1) * this.totalLen;
+    if (s <= this.len1) {
+      return optionalTarget.set(this.leftX, this.y, this.zBackLeft + s);
+    }
+    const s1 = s - this.len1;
+    if (s1 <= this.lenArc) {
+      const u = s1 / this.lenArc;
+      const angle = Math.PI - u * Math.PI * 0.5; // PI -> PI/2
+      const cx = this.leftX + this.bendR;
+      const cz = this.frontZ - this.bendR;
+      return optionalTarget.set(
+        cx + Math.cos(angle) * this.bendR,
+        this.y,
+        cz + Math.sin(angle) * this.bendR
+      );
+    }
+    const s2 = s1 - this.lenArc;
+    if (s2 <= this.len2) {
+      return optionalTarget.set(this.leftX + this.bendR + s2, this.y, this.frontZ);
+    }
+    const s3 = s2 - this.len2;
+    if (s3 <= this.lenArc) {
+      const u = s3 / this.lenArc;
+      const angle = Math.PI * 0.5 * (1 - u); // PI/2 -> 0
+      const cx = this.rightX - this.bendR;
+      const cz = this.frontZ - this.bendR;
+      return optionalTarget.set(
+        cx + Math.cos(angle) * this.bendR,
+        this.y,
+        cz + Math.sin(angle) * this.bendR
+      );
+    }
+    const rem = s3 - this.lenArc;
+    return optionalTarget.set(this.rightX, this.y, this.frontZ - this.bendR - rem);
+  }
+}
+
+/**
+ * Builds a smooth double-sided pleated waterproof shower curtain panel gathered/swept to the right,
+ * with denser vertical folds compressed toward the corner, subtle gravity flare along the free left edge,
+ * and real-world fabric UV tiling.
+ */
+function createPleatedCurtainPanelGeo(
+  x0: number,
+  x1: number,
+  yBot: number,
+  yTop: number,
+  baseZ: number,
+  pleatCount: number,
+  phaseOffset: number
+): THREE.BufferGeometry {
+  const segX = 72;
+  const segY = 24;
+  const width = x1 - x0;
+  const height = yTop - yBot;
+
+  const vertCount = (segX + 1) * (segY + 1);
+  const positions = new Float32Array(vertCount * 3);
+  const uvs = new Float32Array(vertCount * 2);
+
+  let pIdx = 0;
+  let uvIdx = 0;
+  for (let iy = 0; iy <= segY; iy++) {
+    const v = iy / segY; // 0 = bottom hem, 1 = top hem
+    const y = yBot + v * height;
+    // Deep gathered accordion folds when pushed aside, softening & deepening gently toward the floor
+    const foldAmp = THREE.MathUtils.lerp(0.031, 0.02, Math.pow(v, 1.25));
+    const secondaryAmp = THREE.MathUtils.lerp(0.005, 0.0014, v);
+    const hemFlare = (1 - v) * (1 - v);
+
+    for (let ix = 0; ix <= segX; ix++) {
+      const u = ix / segX; // 0 = free left edge, 1 = gathered right edge near glass
+      // Free left edge drapes casually ~4.5 cm outward toward bottom hem as if swept aside by hand
+      const freeEdgeSplay = -0.045 * Math.pow(1 - u, 1.55) * Math.pow(1 - v, 0.9);
+      const x = x0 + u * width + freeEdgeSplay;
+
+      // Slightly tighter fold compression on the right (pushed against the elbow)
+      const uCompressed = u + 0.14 * u * u;
+      const theta = uCompressed * pleatCount * Math.PI * 2 + phaseOffset;
+      const primaryWave = Math.sin(theta) * foldAmp;
+      const organicWave = Math.sin(theta * 2.0 + 0.65) * secondaryAmp;
+      const edgeTaper = Math.sin(u * Math.PI) * 0.18 + 0.82;
+      const z =
+        baseZ +
+        (primaryWave + organicWave) * edgeTaper +
+        hemFlare * 0.005 * Math.cos(theta * 0.5);
+
+      positions[pIdx++] = x;
+      positions[pIdx++] = y;
+      positions[pIdx++] = z;
+
+      // Tile waffle-linen fabric smoothly (~0.42 m repeat, accounting for gathered fabric fullness)
+      uvs[uvIdx++] = (u * width * 2.2) / 0.42;
+      uvs[uvIdx++] = (v * height) / 0.42;
+    }
+  }
+
+  const indices: number[] = [];
+  for (let iy = 0; iy < segY; iy++) {
+    for (let ix = 0; ix < segX; ix++) {
+      const a = iy * (segX + 1) + ix;
+      const b = a + 1;
+      const c = a + (segX + 1);
+      const d = c + 1;
+      indices.push(a, b, d, a, d, c);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * 10. Switchable Shower Curtain Rod (U-shaped 90×70 over drain + L-shaped corner from green-tile wall)
+ *     with Swept-Aside Pleated Waterproof Curtain (Composite Multi-Part THREE.Group).
+ *     - Subgroup `ShowerRodUShape` (default): П-образный 90×70 rod directly framing the walk-in shower
+ *       & linear drain (X = 0.695 .. 1.615 m, Z = 0 .. 0.745 m, Y = 2.06 m), anchored to back wall &
+ *       Terrazzo wall with a slim front-left ceiling hanger drop-rod.
+ *     - Subgroup `ShowerRodLShape`: Г-образный corner rod anchored to the green small-tile wall (X = 0)
+ *       at Z = 0.745 m, curving 90° in front of the glass onto the Terrazzo wall (Z = 0.225 m).
+ *     - Hardware meshes tagged `showerRodPart = 'rod'` take editable finishes (Chrome / Matte Black / Matte White),
+ *       while curtain meshes tagged `showerRodPart = 'curtain'` remain crisp architectural off-white textile.
+ */
+export function createBathShowerRod(mats: MaterialLibrary): THREE.Group {
+  const g = new THREE.Group();
+  g.name = 'BathCornerShowerRod';
+
+  const rodY = 2.06;
+  const rodZ = 0.745; // ~74.5 cm from back wall (4.0 cm clear in front of 70.5 cm glass edge)
+  const uLeftX = ROOM.SHOWER_X0 + 0.015; // 0.695 m — aligns cleanly over 90 cm shower/drain zone (1.5 cm clear of tub)
+  const cornerX = ROOM.COL_X0 + 0.035; // 1.615 m — clears glass at 1.589 m & anchors squarely on Terrazzo face
+  const bendR = 0.085;
+  const rodR = 0.0125; // Ø 25 mm seamless tubular rod
+  const rodMat = mats.chromePolished;
+
+  const tagRodMesh = (mesh: THREE.Mesh) => {
+    mesh.userData.showerRodPart = 'rod';
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    return mesh;
+  };
+
+  // Shared stepped architectural circular wall flange (LatheGeometry)
+  const flangePts = [
+    new THREE.Vector2(0.001, 0),
+    new THREE.Vector2(0.028, 0),
+    new THREE.Vector2(0.028, 0.005),
+    new THREE.Vector2(0.023, 0.01),
+    new THREE.Vector2(0.0165, 0.012),
+    new THREE.Vector2(0.0165, 0.034),
+    new THREE.Vector2(0.014, 0.036),
+    new THREE.Vector2(0.0126, 0.036),
+  ];
+  const flangeGeo = new THREE.LatheGeometry(flangePts, 28);
+
+  // Shared curtain & ring geometries
+  const ringMajorR = 0.0185;
+  const ringTubeR = 0.0023;
+  const ringCenterY = rodY + rodR - (ringMajorR - ringTubeR);
+  const ringGeo = new THREE.TorusGeometry(ringMajorR, ringTubeR, 10, 24);
+  const hookGeo = new THREE.CylinderGeometry(0.0018, 0.0018, 0.022, 8);
+  const grommetGeo = new THREE.TorusGeometry(0.0085, 0.0022, 8, 18);
+
+  const curtainTopY = 2.022;
+  const curtainBotY = 0.032;
+  const curtainX0 = 1.235;
+  const curtainX1 = 1.555;
+  const curtainBaseZ = rodZ + 0.005;
+  const ringCount = 9;
+  const ringX0 = curtainX0 + 0.012;
+  const ringX1 = Math.min(curtainX1 - 0.028, cornerX - bendR - 0.004);
+
+  const curtainGeo = createPleatedCurtainPanelGeo(
+    curtainX0,
+    curtainX1,
+    curtainBotY,
+    curtainTopY,
+    curtainBaseZ,
+    8.5,
+    0.4
+  );
+
+  const attachSweptCurtain = (target: THREE.Group, suffix: string) => {
+    const curtainMesh = new THREE.Mesh(curtainGeo, mats.showerCurtainFabric);
+    curtainMesh.name = `ShowerCurtainGathered_${suffix}`;
+    curtainMesh.userData.showerRodPart = 'curtain';
+    curtainMesh.castShadow = true;
+    curtainMesh.receiveShadow = true;
+    target.add(curtainMesh);
+
+    for (let i = 0; i < ringCount; i++) {
+      const frac = ringCount > 1 ? i / (ringCount - 1) : 0.5;
+      const bunchedFrac = Math.pow(frac, 0.88);
+      const rx = ringX0 + bunchedFrac * (ringX1 - ringX0);
+
+      const ring = tagRodMesh(new THREE.Mesh(ringGeo, rodMat));
+      ring.rotation.y = Math.PI / 2;
+      ring.position.set(rx, ringCenterY, rodZ);
+      target.add(ring);
+
+      const hook = tagRodMesh(new THREE.Mesh(hookGeo, rodMat));
+      hook.position.set(rx, ringCenterY - ringMajorR - 0.009, (rodZ + curtainBaseZ) * 0.5);
+      target.add(hook);
+
+      const grommet = tagRodMesh(new THREE.Mesh(grommetGeo, rodMat));
+      grommet.position.set(rx, curtainTopY - 0.015, curtainBaseZ);
+      target.add(grommet);
+    }
+  };
+
+  // =========================================================================
+  // VARIANT A (DEFAULT): П-ОБРАЗНЫЙ КАРНИЗ 90×70 ПОД ТРАП
+  // =========================================================================
+  const uGroup = new THREE.Group();
+  uGroup.name = 'ShowerRodUShape';
+
+  const uCurve = new RoundedUPathCurve(
+    uLeftX,
+    0.008,
+    rodZ,
+    cornerX,
+    ROOM.COL_Z + 0.008,
+    rodY,
+    bendR
+  );
+  const uTubeMesh = tagRodMesh(
+    new THREE.Mesh(new THREE.TubeGeometry(uCurve, 84, rodR, 18, false), rodMat)
+  );
+  uTubeMesh.name = 'ShowerRodUTube';
+  uGroup.add(uTubeMesh);
+
+  // Back wall flange (left leg, Z = 0, facing +Z)
+  const flangeUBack = tagRodMesh(new THREE.Mesh(flangeGeo, rodMat));
+  flangeUBack.rotation.x = Math.PI / 2;
+  flangeUBack.position.set(uLeftX, rodY, 0.001);
+  uGroup.add(flangeUBack);
+
+  // Terrazzo wall flange (right leg, Z = ROOM.COL_Z, facing +Z)
+  const flangeUTerrazzo = tagRodMesh(new THREE.Mesh(flangeGeo, rodMat));
+  flangeUTerrazzo.rotation.x = Math.PI / 2;
+  flangeUTerrazzo.position.set(cornerX, rodY, ROOM.COL_Z + 0.001);
+  uGroup.add(flangeUTerrazzo);
+
+  // Slim vertical ceiling hanger drop-rod at front-left elbow midpoint (real-world anti-sag support)
+  const dropX = uLeftX + bendR - bendR * Math.SQRT1_2;
+  const dropZ = rodZ - bendR + bendR * Math.SQRT1_2;
+  const dropH = ROOM.H - rodY;
+
+  const dropRod = tagRodMesh(
+    new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.006, dropH, 16), rodMat)
+  );
+  dropRod.position.set(dropX, rodY + dropH * 0.5, dropZ);
+  uGroup.add(dropRod);
+
+  const dropClamp = tagRodMesh(
+    new THREE.Mesh(new THREE.CylinderGeometry(0.0155, 0.0155, 0.024, 18), rodMat)
+  );
+  dropClamp.position.set(dropX, rodY + 0.008, dropZ);
+  uGroup.add(dropClamp);
+
+  const ceilingRosettePts = [
+    new THREE.Vector2(0.001, 0),
+    new THREE.Vector2(0.022, 0),
+    new THREE.Vector2(0.022, 0.005),
+    new THREE.Vector2(0.016, 0.01),
+    new THREE.Vector2(0.01, 0.012),
+    new THREE.Vector2(0.01, 0.026),
+    new THREE.Vector2(0.0062, 0.026),
+  ];
+  const ceilingRosette = tagRodMesh(
+    new THREE.Mesh(new THREE.LatheGeometry(ceilingRosettePts, 24), rodMat)
+  );
+  ceilingRosette.rotation.x = Math.PI; // Flange flat against ceiling, collar pointing down
+  ceilingRosette.position.set(dropX, ROOM.H - 0.001, dropZ);
+  uGroup.add(ceilingRosette);
+
+  attachSweptCurtain(uGroup, 'U');
+  g.add(uGroup);
+
+  // =========================================================================
+  // VARIANT B: УГЛОВОЙ Г-ОБРАЗНЫЙ КАРНИЗ ОТ СТЕНЫ С МЕЛКОЙ ПЛИТКОЙ
+  // =========================================================================
+  const lGroup = new THREE.Group();
+  lGroup.name = 'ShowerRodLShape';
+  lGroup.visible = false;
+
+  const lCurve = new RoundedLPathCurve(
+    0.008,
+    rodZ,
+    cornerX,
+    ROOM.COL_Z + 0.008,
+    rodY,
+    bendR
+  );
+  const lTubeMesh = tagRodMesh(
+    new THREE.Mesh(new THREE.TubeGeometry(lCurve, 64, rodR, 18, false), rodMat)
+  );
+  lTubeMesh.name = 'ShowerRodLTube';
+  lGroup.add(lTubeMesh);
+
+  // Wall Flange 1: Green-tile wall (X = 0, facing +X)
+  const flangeLGreenWall = tagRodMesh(new THREE.Mesh(flangeGeo, rodMat));
+  flangeLGreenWall.rotation.z = -Math.PI / 2;
+  flangeLGreenWall.position.set(0.002, rodY, rodZ);
+  lGroup.add(flangeLGreenWall);
+
+  // Wall Flange 2: Terrazzo wall above glass screen (Z = ROOM.COL_Z, facing +Z)
+  const flangeLTerrazzo = tagRodMesh(new THREE.Mesh(flangeGeo, rodMat));
+  flangeLTerrazzo.rotation.x = Math.PI / 2;
+  flangeLTerrazzo.position.set(cornerX, rodY, ROOM.COL_Z + 0.001);
+  lGroup.add(flangeLTerrazzo);
+
+  attachSweptCurtain(lGroup, 'L');
+  g.add(lGroup);
+
+  g.userData.activeSubgroup = uGroup;
+  return g;
+}
+
+
 
 

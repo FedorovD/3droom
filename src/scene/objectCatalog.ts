@@ -133,6 +133,7 @@ export const EDITABLE_OBJECT_TYPE_MAP: Record<string, EditableObjectType> = {
   bath_vanity: 'bath_fixtures',
   bath_tub: 'bath_fixtures',
   bath_shower_screen: 'bath_fixtures',
+  bath_shower_rod: 'bath_fixtures',
   bath_mixer: 'bath_fixtures',
   bath_flush_plate: 'bath_fixtures',
   bath_towel_warmer: 'bath_fixtures',
@@ -286,6 +287,8 @@ export interface ObjectVariantSpec {
   isCustom?: boolean;
   /** True for built-in material finish swatches meant only to recolor existing apartment architecture (not standalone placement) */
   finishOnly?: boolean;
+  /** Optional allowlist of editable objectIds that should show this specialized variant */
+  onlyForObjectIds?: string[];
   /** True for redundant legacy color-swatch clones kept in VARIANT_BY_ID for saved-plan compatibility but hidden from pickers */
   legacySwatch?: boolean;
   /** Real compressed uploaded mini-photo data URL or local /assets/ product photo */
@@ -1580,6 +1583,119 @@ export const OBJECT_VARIANT_CATALOG: ObjectVariantSpec[] = [
     specsText: 'Длина 206 мм · Ширина 244 мм · Длина (вылет) излива 188 мм · Межосевое 150 мм',
   },
   {
+    id: 'bath_rod_u_chrome',
+    type: 'bath_fixtures',
+    label: 'П-образный 90×70 · Хром',
+    subtitle: 'Под трап · полированный хром + подвес',
+    primaryHex: '#dfe4e8',
+    secondaryHex: '#f6f6f3',
+    metalHex: '#dfe4e8',
+    roughness: 0.14,
+    metalness: 0.96,
+    metalRoughness: 0.12,
+    metalMetalness: 0.97,
+    textureKind: 'matte',
+    finishOnly: true,
+    onlyForObjectIds: ['bath_shower_rod'],
+  },
+  {
+    id: 'bath_rod_u_black',
+    type: 'bath_fixtures',
+    label: 'П-образный 90×70 · Чёрный',
+    subtitle: 'Под трап · чёрный матовый + подвес',
+    primaryHex: '#181a1c',
+    secondaryHex: '#e6e4de',
+    metalHex: '#181a1c',
+    roughness: 0.54,
+    metalness: 0.28,
+    metalRoughness: 0.54,
+    metalMetalness: 0.28,
+    textureKind: 'matte',
+    finishOnly: true,
+    onlyForObjectIds: ['bath_shower_rod'],
+  },
+  {
+    id: 'bath_rod_u_white',
+    type: 'bath_fixtures',
+    label: 'П-образный 90×70 · Белый',
+    subtitle: 'Под трап · белый матовый + подвес',
+    primaryHex: '#f3f3ef',
+    secondaryHex: '#ffffff',
+    metalHex: '#f3f3ef',
+    roughness: 0.36,
+    metalness: 0.08,
+    metalRoughness: 0.36,
+    metalMetalness: 0.08,
+    textureKind: 'matte',
+    finishOnly: true,
+    onlyForObjectIds: ['bath_shower_rod'],
+  },
+  {
+    id: 'bath_rod_l_chrome',
+    type: 'bath_fixtures',
+    label: 'Угловой Г-образный · Хром',
+    subtitle: 'От мелкой плитки · полированный хром',
+    primaryHex: '#dfe4e8',
+    secondaryHex: '#f6f6f3',
+    metalHex: '#dfe4e8',
+    roughness: 0.14,
+    metalness: 0.96,
+    metalRoughness: 0.12,
+    metalMetalness: 0.97,
+    textureKind: 'matte',
+    finishOnly: true,
+    onlyForObjectIds: ['bath_shower_rod'],
+  },
+  {
+    id: 'bath_rod_l_black',
+    type: 'bath_fixtures',
+    label: 'Угловой Г-образный · Чёрный',
+    subtitle: 'От мелкой плитки · чёрный матовый',
+    primaryHex: '#181a1c',
+    secondaryHex: '#e6e4de',
+    metalHex: '#181a1c',
+    roughness: 0.54,
+    metalness: 0.28,
+    metalRoughness: 0.54,
+    metalMetalness: 0.28,
+    textureKind: 'matte',
+    finishOnly: true,
+    onlyForObjectIds: ['bath_shower_rod'],
+  },
+  {
+    id: 'bath_rod_l_white',
+    type: 'bath_fixtures',
+    label: 'Угловой Г-образный · Белый',
+    subtitle: 'От мелкой плитки · белый матовый',
+    primaryHex: '#f3f3ef',
+    secondaryHex: '#ffffff',
+    metalHex: '#f3f3ef',
+    roughness: 0.36,
+    metalness: 0.08,
+    metalRoughness: 0.36,
+    metalMetalness: 0.08,
+    textureKind: 'matte',
+    finishOnly: true,
+    onlyForObjectIds: ['bath_shower_rod'],
+  },
+  {
+    id: 'bath_matte_white',
+    type: 'bath_fixtures',
+    label: 'Белый матовый',
+    subtitle: 'Белый матовый профиль · эмаль',
+    primaryHex: '#f5f4f0',
+    secondaryHex: '#ffffff',
+    metalHex: '#f3f3ef',
+    roughness: 0.44,
+    metalness: 0.06,
+    secondaryRoughness: 0.14,
+    metalRoughness: 0.36,
+    metalMetalness: 0.08,
+    textureKind: 'matte',
+    glassTintHex: '#e6eef0',
+    finishOnly: true,
+  },
+  {
     id: 'bath_chrome_classic',
     type: 'bath_fixtures',
     label: 'Хром и светлый дуб',
@@ -2191,6 +2307,8 @@ export interface GetVariantsOptions {
   standaloneOnly?: boolean;
   /** When the user already has their own custom 3D items in swatch-heavy categories (e.g. sofas/beds), hide generic built-in demos */
   preferCustomOnly?: boolean;
+  /** Optional target scene objectId so specialized multi-shape variants (e.g. bath_shower_rod) show cleanly */
+  objectId?: string;
 }
 
 export function getVariantsForType(
@@ -2198,10 +2316,27 @@ export function getVariantsForType(
   opts?: GetVariantsOptions
 ): ObjectVariantSpec[] {
   const all = VARIANTS_BY_TYPE.get(type) ?? [];
+
+  if (opts?.objectId && !opts.standaloneOnly) {
+    const dedicated = all.filter(
+      (spec) =>
+        !spec.legacySwatch &&
+        !builtInOverrides[spec.id]?.hidden &&
+        Array.isArray(spec.onlyForObjectIds) &&
+        spec.onlyForObjectIds.includes(opts.objectId!)
+    );
+    if (dedicated.length > 0) {
+      return dedicated;
+    }
+  }
+
   const filtered = all.filter((spec) => {
     if (spec.isCustom) return true;
     if (spec.legacySwatch) return false;
     if (builtInOverrides[spec.id]?.hidden) return false;
+    if (spec.onlyForObjectIds && (!opts?.objectId || !spec.onlyForObjectIds.includes(opts.objectId))) {
+      return false;
+    }
     if (opts?.standaloneOnly && spec.finishOnly) return false;
     return true;
   });
@@ -2243,6 +2378,7 @@ const EDITABLE_DESIGN_GROUP_MAP: Record<string, EditableDesignGroupKey> = {
   bath_mixer: 'always',
   bath_vanity: 'always',
   bath_shower_screen: 'always',
+  bath_shower_rod: 'always',
   bath_cabinet: 'always',
   bath_flush_plate: 'always',
   bath_towel_warmer: 'always',
@@ -2396,8 +2532,11 @@ function resolveThumbKind(spec: ObjectVariantSpec, objectId?: string): string {
   }
   if (spec.type === 'bath_fixtures') {
     if (spec.id === 'bath_lauter_velvet_21ck6696c') return 'bath_mixer';
+    if (spec.id.startsWith('bath_rod_u_')) return 'bath_shower_rod_u';
+    if (spec.id.startsWith('bath_rod_l_')) return 'bath_shower_rod';
     if (objectId === 'bath_tub') return 'bath_tub';
     if (objectId === 'bath_shower_screen') return 'bath_shower_screen';
+    if (objectId === 'bath_shower_rod') return 'bath_shower_rod_u';
     if (objectId === 'bath_mixer') return 'bath_mixer';
     if (objectId === 'bath_towel_warmer') return 'bath_towel_warmer';
     if (objectId === 'bath_flush_plate') return 'bath_flush_plate';
@@ -3374,6 +3513,150 @@ export function getVariantThumbnail(spec: ObjectVariantSpec, objectId?: string):
         ctx.moveTo(68, 62);
         ctx.lineTo(98, 36);
         ctx.stroke();
+      } else if (thumbKind === 'bath_shower_rod') {
+        drawFloorShadow(80, 94, 48, 7);
+        // L-shaped corner curtain rod with smooth 90° elbow and wall flanges
+        ctx.strokeStyle = mDark;
+        ctx.lineWidth = 6.5;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.beginPath();
+        ctx.moveTo(26, 28);
+        ctx.lineTo(108, 28);
+        ctx.quadraticCurveTo(122, 28, 126, 20);
+        ctx.lineTo(132, 14);
+        ctx.stroke();
+
+        ctx.strokeStyle = mLight;
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.moveTo(26, 27.5);
+        ctx.lineTo(108, 27.5);
+        ctx.quadraticCurveTo(122, 27.5, 126, 19.5);
+        ctx.lineTo(132, 13.5);
+        ctx.stroke();
+
+        // Wall mounting rosettes
+        ctx.fillStyle = mMain;
+        ctx.beginPath();
+        ctx.ellipse(24, 28, 4, 7, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.ellipse(133, 14, 5, 3.5, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Gathered warm-white shower curtain swept casually to the right beside the corner bend
+        const px0 = 84;
+        const px1 = 110;
+        const grad = ctx.createLinearGradient(px0, 34, px1, 34);
+        grad.addColorStop(0, '#e3e0d8');
+        grad.addColorStop(0.2, '#f8f6f1');
+        grad.addColorStop(0.4, '#d9d5cc');
+        grad.addColorStop(0.62, '#faf8f4');
+        grad.addColorStop(0.82, '#dad6cd');
+        grad.addColorStop(1, '#ece9e2');
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.moveTo(px0, 34);
+        ctx.lineTo(px1, 34);
+        ctx.lineTo(px1, 90);
+        ctx.lineTo(px0 - 4, 90);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(0,0,0,0.08)';
+        ctx.lineWidth = 0.8;
+        ctx.stroke();
+
+        // Matching clustered metal rings along top of gathered curtain
+        ctx.strokeStyle = mLight;
+        ctx.lineWidth = 1.6;
+        for (const rx of [86, 91, 96, 101, 106]) {
+          ctx.beginPath();
+          ctx.arc(rx, 31, 3, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+      } else if (thumbKind === 'bath_shower_rod_u') {
+        drawFloorShadow(80, 94, 48, 7);
+        // Slim vertical ceiling support drop-rod at front-left corner
+        ctx.strokeStyle = mDark;
+        ctx.lineWidth = 3.2;
+        ctx.beginPath();
+        ctx.moveTo(42, 4);
+        ctx.lineTo(42, 30);
+        ctx.stroke();
+        ctx.strokeStyle = mLight;
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.moveTo(42, 4);
+        ctx.lineTo(42, 30);
+        ctx.stroke();
+
+        // U-shaped (П-образный 90x70) shower curtain rod with two 90° rounded bends
+        ctx.strokeStyle = mDark;
+        ctx.lineWidth = 6.5;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.beginPath();
+        ctx.moveTo(28, 15);
+        ctx.lineTo(36, 23);
+        ctx.quadraticCurveTo(41, 29, 52, 29);
+        ctx.lineTo(108, 29);
+        ctx.quadraticCurveTo(120, 29, 125, 22);
+        ctx.lineTo(132, 15);
+        ctx.stroke();
+
+        ctx.strokeStyle = mLight;
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.moveTo(28, 14.5);
+        ctx.lineTo(36, 22.5);
+        ctx.quadraticCurveTo(41, 28.5, 52, 28.5);
+        ctx.lineTo(108, 28.5);
+        ctx.quadraticCurveTo(120, 28.5, 125, 21.5);
+        ctx.lineTo(132, 14.5);
+        ctx.stroke();
+
+        // Twin wall flanges + ceiling rosette
+        ctx.fillStyle = mMain;
+        ctx.beginPath();
+        ctx.ellipse(27, 15, 5, 3.5, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.ellipse(133, 15, 5, 3.5, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.ellipse(42, 4, 6, 2.5, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Gathered warm-white shower curtain swept casually to the right
+        const px0 = 84;
+        const px1 = 110;
+        const grad = ctx.createLinearGradient(px0, 35, px1, 35);
+        grad.addColorStop(0, '#e3e0d8');
+        grad.addColorStop(0.2, '#f8f6f1');
+        grad.addColorStop(0.4, '#d9d5cc');
+        grad.addColorStop(0.62, '#faf8f4');
+        grad.addColorStop(0.82, '#dad6cd');
+        grad.addColorStop(1, '#ece9e2');
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.moveTo(px0, 35);
+        ctx.lineTo(px1, 35);
+        ctx.lineTo(px1, 90);
+        ctx.lineTo(px0 - 4, 90);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(0,0,0,0.08)';
+        ctx.lineWidth = 0.8;
+        ctx.stroke();
+
+        ctx.strokeStyle = mLight;
+        ctx.lineWidth = 1.6;
+        for (const rx of [86, 91, 96, 101, 106]) {
+          ctx.beginPath();
+          ctx.arc(rx, 32, 3, 0, Math.PI * 2);
+          ctx.stroke();
+        }
       } else if (thumbKind === 'bath_mixer') {
         drawFloorShadow(80, 88, 34, 8);
         // Wall-mount architectural bath mixer + rain head accent
